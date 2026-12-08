@@ -1,0 +1,6 @@
+{
+  "name": "TableMint — Smart QR Restaurant Ordering SaaS",
+  "description": "Scan. Order. Enjoy. Commission-free QR table ordering, GST bill printing, live group carts, owner dashboard, and kitchen display for Indian restaurants at just ₹1/day.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
