@@ -46,7 +46,9 @@ export const BillPrintModal: React.FC<BillPrintModalProps> = ({
       settings?.gstin ? `GSTIN: ${settings.gstin}` : '',
       '----------------------------------------',
       `TAX INVOICE: ${order.orderNumber}`,
-      `Table: ${order.tableNumber} | Guest: ${order.customerName}`,
+      order.orderType === 'pickup'
+        ? `Type: Pack & Pickup (${order.pickupSlotLabel || 'Scheduled'}) | Guest: ${order.customerName}`
+        : `Table: ${order.tableNumber} | Guest: ${order.customerName}`,
       `Date: ${formattedDate} ${formattedTime}`,
       '----------------------------------------',
       ...order.items.map(
@@ -63,7 +65,9 @@ export const BillPrintModal: React.FC<BillPrintModalProps> = ({
       `GRAND TOTAL:     Rs.${order.total.toFixed(2)}`,
       `Payment Status:  ${
         order.paymentStatus === 'paid_verified'
-          ? 'PAID (COUNTER VERIFIED)'
+          ? order.paymentMethod === 'razorpay_online'
+            ? 'PAID ONLINE (RAZORPAY)'
+            : 'PAID (COUNTER VERIFIED)'
           : order.paymentStatus === 'counter_requested'
           ? 'COUNTER REQUESTED'
           : 'PAY AT COUNTER'
@@ -131,9 +135,10 @@ export const BillPrintModal: React.FC<BillPrintModalProps> = ({
                 <span className="font-bold">{order.orderNumber}</span>
               </div>
               <div className="flex justify-between">
-                <span className="text-slate-500">Table / Guest</span>
+                <span className="text-slate-500">Order / Guest</span>
                 <span>
-                  Table {order.tableNumber} · {order.customerName}
+                  {order.orderType === 'pickup' ? 'Pack & Pickup' : `Table ${order.tableNumber}`} ·{' '}
+                  {order.customerName}
                 </span>
               </div>
               <div className="flex justify-between">
@@ -146,7 +151,9 @@ export const BillPrintModal: React.FC<BillPrintModalProps> = ({
                 <span className="text-slate-500">Settlement</span>
                 <span className="font-semibold">
                   {order.paymentStatus === 'paid_verified'
-                    ? 'PAID (VERIFIED)'
+                    ? order.paymentMethod === 'razorpay_online'
+                      ? 'PAID ONLINE (VERIFIED)'
+                      : 'PAID (VERIFIED)'
                     : order.paymentStatus === 'counter_requested'
                     ? 'COUNTER PENDING'
                     : 'PAY AT COUNTER'}

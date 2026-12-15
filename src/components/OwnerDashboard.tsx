@@ -887,13 +887,13 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({
   const filteredOrders =
     orderFilter === 'all' ? orders : orders.filter((o) => o.status === orderFilter);
 
-  const cardSurface = dark ? 'bg-zinc-900 border-zinc-800' : 'bg-white border-zinc-200';
-  const mutedText = dark ? 'text-zinc-400' : 'text-zinc-600';
+  const cardSurface = dark ? 'bg-[#1D1D20] border-[#2C2C32]' : 'bg-[#FFFDF9] border-[#E7E2D8]';
+  const mutedText = dark ? 'text-stone-400' : 'text-stone-600';
   const inputSurface = dark
-    ? 'bg-zinc-800 border-zinc-700 text-zinc-100 placeholder:text-zinc-500'
-    : 'bg-white border-zinc-200 text-[#18181B]';
-  const borderSub = dark ? 'border-zinc-800' : 'border-zinc-200';
-  const divideSub = dark ? 'divide-zinc-800' : 'divide-zinc-100';
+    ? 'bg-[#26262B] border-[#35353D] text-stone-100 placeholder:text-stone-500'
+    : 'bg-white border-[#E2DCD0] text-[#1C1917]';
+  const borderSub = dark ? 'border-[#2C2C32]' : 'border-[#E7E2D8]';
+  const divideSub = dark ? 'divide-[#2C2C32]' : 'divide-[#EFECE4]';
   const accentText = dark ? 'text-amber-400' : 'text-[#B45309]';
 
   const expiryMs = settings?.subscriptionExpiryIso
@@ -905,7 +905,7 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({
   return (
     <div
       className={`min-h-screen w-full max-w-full overflow-x-clip flex transition-colors ${
-        dark ? 'bg-zinc-950 text-zinc-100' : 'bg-[#FAFAFA] text-[#18181B]'
+        dark ? 'bg-[#141416] text-stone-100' : 'bg-[#FAF8F5] text-[#1C1917]'
       }`}
     >
       {mobileNavOpen && (
@@ -1250,9 +1250,16 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({
                               <span className="font-mono text-sm font-semibold">
                                 {order.orderNumber}
                               </span>
-                              <span className={`text-xs ${mutedText}`}>
-                                · Table {order.tableNumber} · {order.customerName}
-                              </span>
+                              {order.orderType === 'pickup' ? (
+                                <span className="px-2 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-emerald-800 text-[10px] font-bold uppercase">
+                                  Pack &amp; Pickup · Prepaid
+                                </span>
+                              ) : (
+                                <span className={`text-xs ${mutedText}`}>
+                                  · Table {order.tableNumber}
+                                </span>
+                              )}
+                              <span className={`text-xs ${mutedText}`}>· {order.customerName}</span>
                             </div>
                             <div className={`text-xs mt-0.5 break-words ${mutedText}`}>
                               {order.items.map((i) => `${i.quantity}× ${i.name}`).join(', ')}
@@ -1350,11 +1357,23 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({
                       <div>
                         <div className="flex items-start justify-between gap-3 mb-3">
                           <div className="min-w-0">
-                            <div className="font-mono text-base font-bold">
-                              Table {order.tableNumber} · {order.orderNumber}
+                            <div className="font-mono text-base font-bold flex flex-wrap items-center gap-2">
+                              <span>
+                                {order.orderType === 'pickup'
+                                  ? 'Pack & Pickup'
+                                  : `Table ${order.tableNumber}`}{' '}
+                                · {order.orderNumber}
+                              </span>
+                              {order.orderType === 'pickup' && (
+                                <span className="px-2 py-0.5 rounded bg-emerald-600 text-white text-[10px] font-bold uppercase tracking-wider font-sans">
+                                  PREPAID ONLINE
+                                </span>
+                              )}
                             </div>
                             <div className={`text-xs mt-0.5 truncate ${mutedText}`}>
-                              {order.customerName} ·{' '}
+                              {order.customerName}
+                              {order.customerPhone ? ` (${order.customerPhone})` : ''} ·{' '}
+                              {order.pickupSlotLabel ? `${order.pickupSlotLabel} · ` : ''}
                               {order.createdAtMs
                                 ? new Date(order.createdAtMs).toLocaleTimeString([], {
                                     hour: '2-digit',
@@ -2189,7 +2208,7 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({
                                   handlePaymentVerification(
                                     order.id,
                                     'paid_verified',
-                                    order.paymentMethod || 'pay_at_counter'
+                                    order.paymentMethod === 'upi_counter' ? 'upi_counter' : 'pay_at_counter'
                                   )
                                 }
                                 className="px-3 py-1.5 rounded-lg bg-[#FACC15] hover:bg-[#EAB308] text-[#18181B] text-xs font-semibold cursor-pointer"

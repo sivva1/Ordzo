@@ -134,6 +134,36 @@ export function calculateProfileCompletion(profile: Partial<PublicProfile>): {
   };
 }
 
+export function parseCoordinatesFromMapsUrl(
+  rawUrl: string
+): { lat: number; lng: number } | null {
+  const input = (rawUrl || '').trim();
+  if (!input) return null;
+  const patterns = [
+    /@(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)/,
+    /[?&](?:q|query|ll|destination)=(-?\d+(?:\.\d+)?)(?:,|%2C)(-?\d+(?:\.\d+)?)/i,
+    /!3d(-?\d+(?:\.\d+)?)!4d(-?\d+(?:\.\d+)?)/,
+  ];
+  for (const re of patterns) {
+    const m = input.match(re);
+    if (m) {
+      const lat = Number(m[1]);
+      const lng = Number(m[2]);
+      if (
+        Number.isFinite(lat) &&
+        Number.isFinite(lng) &&
+        lat >= -90 &&
+        lat <= 90 &&
+        lng >= -180 &&
+        lng <= 180
+      ) {
+        return { lat: Number(lat.toFixed(6)), lng: Number(lng.toFixed(6)) };
+      }
+    }
+  }
+  return null;
+}
+
 export function buildDirectionsUrl(profile: Pick<PublicProfile, 'mapsUrl' | 'latitude' | 'longitude' | 'name' | 'address' | 'city'>): string {
   const safeMapsUrl = sanitizeHttpUrl(profile.mapsUrl);
   if (safeMapsUrl) {

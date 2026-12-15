@@ -32,6 +32,7 @@ import {
   prepareOrderOnServer,
   setTableSessionLock,
   submitLoyaltyCheckin,
+  submitPrepaidPickupOrderToFirestore,
   submitValidatedOrderToFirestore,
   subscribeCategories,
   subscribeGroupCart,
@@ -43,6 +44,7 @@ import {
   updateGroupCartQuantity,
   updateOrderPaymentStatus,
 } from '../lib/firestoreService';
+import { startRazorpayPickupCheckout } from '../lib/razorpay';
 import { computeMenuRecommendations } from '../lib/recommendations';
 import {
   CartItem,
@@ -63,6 +65,7 @@ interface CustomerOrderingProps {
   restaurantId: string;
   tableId: string;
   qrToken: string;
+  orderMode?: 'dine_in' | 'pickup';
   fromDiscovery?: boolean;
   onOpenPublicProfile?: (slug: string) => void;
   onBackHome: () => void;
@@ -90,18 +93,37 @@ export const CustomerOrdering: React.FC<CustomerOrderingProps> = ({
   restaurantId,
   tableId,
   qrToken,
+  orderMode = 'dine_in',
   fromDiscovery = false,
   onOpenPublicProfile,
   onBackHome,
 }) => {
   const isDemo = restaurantId === 'demo_sandbox';
+  const isPickup = orderMode === 'pickup';
   const demo = useDemo();
+
+  const virtualPickupTable: RestaurantTable = useMemo(
+    () => ({
+      id: 'pickup',
+      restaurantId,
+      tableNumber: 'Pickup',
+      label: 'Pack & Pickup',
+      capacity: 1,
+      qrToken: 'pickup_prepaid',
+      isActive: true,
+    }),
+    [restaurantId]
+  );
 
   const [restaurant, setRestaurant] = useState<Restaurant | null>(
     isDemo ? demo.restaurant : null
   );
   const [table, setTable] = useState<RestaurantTable | null>(
-    isDemo ? demo.tables.find((t) => t.id === tableId) || demo.tables[0] : null
+    isPickup
+      ? virtualPickupTable
+      : isDemo
+      ? demo.tables.find((t) => t.id === tableId) || demo.tables[0]
+      : null
   );
   const [categories, setCategories] = useState<MenuCategory[]>(
     isDemo ? demo.categories : []
@@ -112,8 +134,16 @@ export const CustomerOrdering: React.FC<CustomerOrderingProps> = ({
   const [cartItems, setCartItems] = useState<CartItem[]>([]);
   const [cartLocked, setCartLocked] = useState(false);
   const [lockedBy, setLockedBy] = useState('');
-  const [activeOrderId, setActiveOrderId] = useState<string>('');
+  const [activeOrderId, setActiveOrderId] = useState<string>(() => {
+    if (!isPickup) return '';
+    try {
+      return localStorage.getItem(`ordzo_pickup_order_${restaurantId}`) || '';
+    } catch {
+      return '';
+    }
+  });
   const [activeOrder, setActiveOrder] = useState<Order | null>(null);
+  const [demoPickupOrder, setDemoPickupOrder] = useState<Order | null>(null);
 
   const [loading, setLoading] = useState(!isDemo);
   const [validationError, setValidationError] = useState<string | null>(null);
@@ -128,6 +158,8 @@ export const CustomerOrdering: React.FC<CustomerOrderingProps> = ({
       return 'Guest';
     }
   });
+  const [pickupSlotMinutes, setPickupSlotMinutes] = useState<number>(25);
+  const [pickupPhone, setPickupPhone] = useState<string>('');
   const [specialInstructions, setSpecialInstructions] = useState('');
   const [selectedPrefs, setSelectedPrefs] = useState<string[]>([]);
   const [editingNoteItemId, setEditingNoteItemId] = useState<string | null>(null);
@@ -151,15 +183,20 @@ export const CustomerOrdering: React.FC<CustomerOrderingProps> = ({
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [dismissedTrackerId, setDismissedTrackerId] = useState<string>('');
 
-  // Load restaurant & verify table QR token
+  // Load restaurant & verify table QR token (or pickup entry)
   useEffect(() => {
     if (isDemo) {
-      const found = demo.tables.find((t) => t.id === tableId);
-      if (!found || (qrToken && found.qrToken !== qrToken)) {
-        setValidationError('Invalid table QR code.');
-      } else {
-        setTable(found);
+      if (isPickup) {
+        setTable(virtualPickupTable);
         setValidationError(null);
+      } else {
+        const found = demo.tables.find((t) => t.id === tableId);
+        if (!found || (qrToken && found.qrToken !== qrToken)) {
+          setValidationError('Invalid table QR code.');
+        } else {
+          setTable(found);
+          setValidationError(null);
+        }
       }
       setLoading(false);
       return;
@@ -168,6 +205,30 @@ export const CustomerOrdering: React.FC<CustomerOrderingProps> = ({
     let cancelled = false;
     setLoading(true);
     setValidationError(null);
+
+    if (isPickup) {
+      fetchRestaurantById(restaurantId)
+        .then((rest) => {
+          if (cancelled) return;
+          if (!rest || !rest.isActive) {
+            setValidationError('This restaurant is currently unavailable for online pickup.');
+            setLoading(false);
+            return;
+          }
+          setRestaurant(rest);
+          setTable(virtualPickupTable);
+          setLoading(false);
+        })
+        .catch(() => {
+          if (!cancelled) {
+            setValidationError('Unable to load pickup menu. Please check your connection.');
+            setLoading(false);
+          }
+        });
+      return () => {
+        cancelled = true;
+      };
+    }
 
     Promise.all([fetchRestaurantById(restaurantId), fetchTableById(restaurantId, tableId)])
       .then(([rest, tbl]) => {
@@ -204,13 +265,20 @@ export const CustomerOrdering: React.FC<CustomerOrderingProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [isDemo, restaurantId, tableId, qrToken, demo.tables]);
+  }, [isDemo, isPickup, restaurantId, tableId, qrToken, demo.tables, virtualPickupTable]);
 
   // Subscribe to real-time menu, categories, shared group cart, and table session
   useEffect(() => {
     if (isDemo) {
       setCategories(demo.categories);
       setMenuItems(demo.menuItems);
+      if (isPickup) {
+        if (demoPickupOrder) {
+          setActiveOrder(demoPickupOrder);
+          setActiveOrderId(demoPickupOrder.id);
+        }
+        return;
+      }
       setCartItems(demo.groupCart[tableId] || []);
       const lockState = demo.cartLockedByTable[tableId];
       setCartLocked(Boolean(lockState?.locked));
@@ -227,6 +295,13 @@ export const CustomerOrdering: React.FC<CustomerOrderingProps> = ({
     if (!restaurant || !table) return;
     const unsubCats = subscribeCategories(restaurant.id, setCategories);
     const unsubItems = subscribeMenuItems(restaurant.id, setMenuItems);
+    if (isPickup) {
+      return () => {
+        unsubCats();
+        unsubItems();
+      };
+    }
+
     const unsubSession = subscribeTableSession(restaurant.id, table.qrToken, (sess) => {
       if (sess?.activeOrderId) {
         setActiveOrderId(sess.activeOrderId);
@@ -244,6 +319,8 @@ export const CustomerOrdering: React.FC<CustomerOrderingProps> = ({
     };
   }, [
     isDemo,
+    isPickup,
+    demoPickupOrder,
     restaurant,
     table,
     tableId,
@@ -265,9 +342,9 @@ export const CustomerOrdering: React.FC<CustomerOrderingProps> = ({
 
   // Subscribe to active waiter call status
   useEffect(() => {
-    if (isDemo || !restaurant || !activeWaiterCallId) return;
+    if (isDemo || isPickup || !restaurant || !activeWaiterCallId) return;
     return subscribeSingleWaiterCall(restaurant.id, activeWaiterCallId, setActiveWaiterCall);
-  }, [isDemo, restaurant, activeWaiterCallId]);
+  }, [isDemo, isPickup, restaurant, activeWaiterCallId]);
 
   const handleGuestNameChange = (name: string) => {
     setGuestName(name);
@@ -342,6 +419,31 @@ export const CustomerOrdering: React.FC<CustomerOrderingProps> = ({
 
   const handleAddDish = async (item: MenuItem) => {
     if (!item.isAvailable || !table || !restaurant || cartLocked) return;
+    if (isPickup) {
+      setCartItems((prev) => {
+        const existing = prev.find((c) => c.menuItemId === item.id);
+        if (existing) {
+          return prev.map((c) =>
+            c.menuItemId === item.id ? { ...c, quantity: Math.min(50, c.quantity + 1) } : c
+          );
+        }
+        return [
+          ...prev,
+          {
+            id: item.id,
+            menuItemId: item.id,
+            name: item.name,
+            price: item.price,
+            isVeg: item.isVeg,
+            imageUrl: item.imageUrl,
+            quantity: 1,
+            addedBy: guestName.trim() || 'Guest',
+            notes: '',
+          },
+        ];
+      });
+      return;
+    }
     if (isDemo) {
       demo.addToDemoGroupCart(table.id, item, guestName.trim() || 'Guest');
       return;
@@ -358,6 +460,15 @@ export const CustomerOrdering: React.FC<CustomerOrderingProps> = ({
 
   const handleUpdateQty = async (cartItem: CartItem, delta: number) => {
     if (!table || !restaurant || cartLocked) return;
+    if (isPickup) {
+      const nextQty = cartItem.quantity + delta;
+      setCartItems((prev) =>
+        nextQty <= 0
+          ? prev.filter((c) => c.id !== cartItem.id)
+          : prev.map((c) => (c.id === cartItem.id ? { ...c, quantity: Math.min(50, nextQty) } : c))
+      );
+      return;
+    }
     if (isDemo) {
       demo.updateDemoCartQty(table.id, cartItem.menuItemId, delta);
       return;
@@ -386,6 +497,12 @@ export const CustomerOrdering: React.FC<CustomerOrderingProps> = ({
 
   const handleUpdateDishNote = async (cartItem: CartItem, notes: string) => {
     if (!table || !restaurant || cartLocked) return;
+    if (isPickup) {
+      setCartItems((prev) =>
+        prev.map((c) => (c.id === cartItem.id ? { ...c, notes: notes.slice(0, 160) } : c))
+      );
+      return;
+    }
     if (isDemo) {
       demo.updateDemoCartNotes(table.id, cartItem.menuItemId, notes);
       return;
@@ -402,7 +519,13 @@ export const CustomerOrdering: React.FC<CustomerOrderingProps> = ({
   const handlePlaceOrder = async () => {
     if (!restaurant || !table || cartItems.length === 0 || submitting) return;
     const cleanPhone = loyaltyPhone.replace(/\s+/g, '');
-    if (cleanPhone.length > 0 && !loyaltyConsent) {
+    const cleanPickupPhone = (pickupPhone || loyaltyPhone).replace(/\s+/g, '');
+
+    if (isPickup && cleanPickupPhone.replace(/[^0-9]/g, '').length < 7) {
+      setSubmitError('Please enter a valid mobile number so the kitchen can notify you for pickup.');
+      return;
+    }
+    if (!isPickup && cleanPhone.length > 0 && !loyaltyConsent) {
       setSubmitError('Please check the consent box to enroll in loyalty rewards, or clear your phone number.');
       return;
     }
@@ -415,6 +538,60 @@ export const CustomerOrdering: React.FC<CustomerOrderingProps> = ({
       .slice(0, 300);
 
     try {
+      if (isPickup) {
+        const idempotencyKey = `pkp_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+        const checkoutResult = await startRazorpayPickupCheckout({
+          restaurantId: restaurant.id,
+          restaurantName: restaurant.name,
+          idempotencyKey,
+          customerName: guestName.trim() || 'Pickup Guest',
+          customerPhone: cleanPickupPhone,
+          pickupSlotMinutes,
+          specialInstructions: combinedInstructions,
+          applyRepeatDiscount: restaurant.loyaltyEnabled ? applyRepeatDiscount : false,
+          items: cartItems.map((c) => ({
+            menuItemId: c.menuItemId,
+            quantity: c.quantity,
+            addedBy: c.addedBy,
+            notes: c.notes,
+          })),
+        });
+
+        const verifiedOrder: Order = {
+          ...checkoutResult.validatedOrder,
+          createdAtMs: Date.now(),
+        };
+
+        if (!isDemo && !checkoutResult.createdDirectly) {
+          await submitPrepaidPickupOrderToFirestore(verifiedOrder);
+        }
+        if (!isDemo) {
+          incrementPopularCounts(
+            restaurant.id,
+            cartItems.map((c) => c.menuItemId)
+          );
+          if (fromDiscovery) {
+            trackDiscoveryMetric(restaurant.id, 'qrOrdersFromDiscovery');
+          }
+          try {
+            localStorage.setItem(`ordzo_pickup_order_${restaurant.id}`, verifiedOrder.id);
+          } catch {
+            // ignore storage errors
+          }
+        } else {
+          setDemoPickupOrder(verifiedOrder);
+        }
+
+        setActiveOrderId(verifiedOrder.id);
+        setActiveOrder(verifiedOrder);
+        setCartItems([]);
+        setDismissedTrackerId('');
+        setSpecialInstructions('');
+        setSelectedPrefs([]);
+        setCartOpen(false);
+        return;
+      }
+
       if (isDemo) {
         const created = await demo.placeDemoOrder({
           tableId: table.id,
@@ -622,48 +799,96 @@ export const CustomerOrdering: React.FC<CustomerOrderingProps> = ({
     );
   };
 
+  const renderPickupSchedulingControls = () => {
+    if (!isPickup) return null;
+    const SLOTS = [15, 25, 40, 60];
+    return (
+      <div className="mb-3 pt-2 border-t border-[#E7E2D8] space-y-2.5">
+        <div>
+          <div className="flex items-center justify-between text-xs font-semibold text-[#1C1917] mb-1.5">
+            <span>When will you collect?</span>
+            <span className="text-[11px] font-medium text-[#B45309]">Online Payment Required</span>
+          </div>
+          <div className="grid grid-cols-4 gap-1.5">
+            {SLOTS.map((mins) => (
+              <button
+                key={mins}
+                type="button"
+                onClick={() => setPickupSlotMinutes(mins)}
+                className={`py-1.5 rounded-lg border text-xs font-semibold cursor-pointer ${
+                  pickupSlotMinutes === mins
+                    ? 'border-amber-500 bg-amber-50 text-[#B45309]'
+                    : 'border-[#E7E2D8] bg-[#FFFDF9] text-stone-600'
+                }`}
+              >
+                {mins} mins
+              </button>
+            ))}
+          </div>
+        </div>
+        <div>
+          <label className="block text-xs font-semibold text-[#1C1917] mb-1">
+            Mobile Number for Pickup Alert
+          </label>
+          <input
+            type="tel"
+            maxLength={15}
+            value={pickupPhone}
+            onChange={(e) => setPickupPhone(e.target.value)}
+            placeholder="e.g. 98XXXXXXXX"
+            className="w-full px-3 py-2 rounded-xl border border-[#E7E2D8] bg-[#FFFDF9] text-xs text-[#1C1917] focus:outline-none focus:border-amber-500"
+          />
+        </div>
+      </div>
+    );
+  };
+
   return (
-    <div className="min-h-screen w-full max-w-full overflow-x-clip bg-[#FAFAFA] text-[#18181B] pb-24 lg:pb-10">
+    <div className="min-h-screen w-full max-w-full overflow-x-clip bg-[#FAF8F5] text-[#1C1917] pb-24 lg:pb-10">
       {/* Compact Sticky Mobile Top Bar */}
-      <header className="sticky top-0 z-30 w-full bg-white/95 backdrop-blur-md border-b border-zinc-200 h-14 px-3 sm:px-6 flex items-center justify-between gap-2">
+      <header className="sticky top-0 z-30 w-full bg-[#FFFDF9]/95 backdrop-blur-md border-b border-[#E7E2D8] h-14 px-3 sm:px-6 flex items-center justify-between gap-2">
         <div className="flex items-center gap-2 min-w-0 flex-1">
           <button
             type="button"
             onClick={onBackHome}
             aria-label="Back to home"
-            className="min-w-[40px] min-h-[40px] shrink-0 flex items-center justify-center rounded-lg text-zinc-600 hover:bg-zinc-100 cursor-pointer"
+            className="min-w-[40px] min-h-[40px] shrink-0 flex items-center justify-center rounded-lg text-stone-600 hover:bg-stone-100 cursor-pointer"
           >
             <ArrowLeft className="w-4 h-4" />
           </button>
           <div className="min-w-0 flex-1">
-            <div className="font-display text-sm font-bold text-[#18181B] truncate">
+            <div className="font-display text-sm font-bold text-[#1C1917] truncate">
               {restaurant.name}
             </div>
             <div className="text-xs text-[#B45309] font-semibold truncate">
-              Table {table.tableNumber} · Live Room ({participants.length})
+              {isPickup
+                ? `Pack & Pickup · Prepaid (${pickupSlotMinutes}m)`
+                : `Table ${table.tableNumber} · Live Room (${participants.length})`}
             </div>
           </div>
         </div>
 
-        <button
-          type="button"
-          onClick={() => {
-            setWaiterErrorMsg(null);
-            setWaiterOpen(true);
-          }}
-          className="min-h-[40px] px-3 py-1.5 rounded-lg border border-zinc-200 bg-white text-xs font-semibold text-[#18181B] hover:bg-zinc-50 inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
-        >
-          <BellRing className="w-3.5 h-3.5 text-[#B45309]" />
-          Call Waiter
-        </button>
+        {!isPickup && (
+          <button
+            type="button"
+            onClick={() => {
+              setWaiterErrorMsg(null);
+              setWaiterOpen(true);
+            }}
+            className="min-h-[40px] px-3 py-1.5 rounded-lg border border-[#E7E2D8] bg-[#FFFDF9] text-xs font-semibold text-[#1C1917] hover:bg-[#FAF8F5] inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <BellRing className="w-3.5 h-3.5 text-[#B45309]" />
+            Call Waiter
+          </button>
+        )}
       </header>
 
       <div className="w-full max-w-7xl mx-auto px-3 sm:px-6 pt-4 sm:pt-5">
         {/* Restaurant Branding & Table Live Room Header */}
-        <div className="bg-white border border-zinc-200 rounded-2xl p-4 sm:p-5 mb-4 flex flex-col gap-4">
+        <div className="bg-[#FFFDF9] border border-[#E7E2D8] rounded-2xl p-4 sm:p-5 mb-4 flex flex-col gap-4">
           <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
             <div className="min-w-0">
-              <div className="flex flex-wrap items-center gap-2 text-xs text-zinc-500 break-words">
+              <div className="flex flex-wrap items-center gap-2 text-xs text-stone-500 break-words">
                 <span>
                   {restaurant.cuisine} · {restaurant.city}
                 </span>
@@ -671,7 +896,7 @@ export const CustomerOrdering: React.FC<CustomerOrderingProps> = ({
                   <button
                     type="button"
                     onClick={() =>
-                      onOpenPublicProfile(isDemo ? 'kaveri-spice-kitchen' : restaurant.id)
+                      onOpenPublicProfile(isDemo ? 'kaveri-spice-courtyard' : restaurant.id)
                     }
                     className="font-semibold text-[#B45309] hover:underline cursor-pointer"
                   >
@@ -679,11 +904,11 @@ export const CustomerOrdering: React.FC<CustomerOrderingProps> = ({
                   </button>
                 )}
               </div>
-              <h1 className="font-display text-xl sm:text-2xl font-bold text-[#18181B] mt-0.5 break-words">
+              <h1 className="font-display text-xl sm:text-2xl font-bold text-[#1C1917] mt-0.5 break-words">
                 {restaurant.name}
               </h1>
               {restaurant.tagline && (
-                <p className="text-sm text-zinc-600 mt-1 break-words">{restaurant.tagline}</p>
+                <p className="text-sm text-stone-600 mt-1 break-words">{restaurant.tagline}</p>
               )}
             </div>
 
@@ -691,7 +916,7 @@ export const CustomerOrdering: React.FC<CustomerOrderingProps> = ({
               <Users className="w-4 h-4 text-[#B45309] shrink-0" />
               <div className="min-w-0 flex-1">
                 <label className="block text-[11px] font-medium text-amber-900">
-                  Your Name (Table {table.tableNumber})
+                  {isPickup ? 'Your Name (Pack & Pickup)' : `Your Name (Table ${table.tableNumber})`}
                 </label>
                 <input
                   type="text"
@@ -699,50 +924,52 @@ export const CustomerOrdering: React.FC<CustomerOrderingProps> = ({
                   value={guestName}
                   onChange={(e) => handleGuestNameChange(e.target.value)}
                   placeholder="Your name"
-                  className="bg-transparent text-sm font-semibold text-[#18181B] focus:outline-none w-full md:w-36"
+                  className="bg-transparent text-sm font-semibold text-[#1C1917] focus:outline-none w-full md:w-36"
                 />
               </div>
             </div>
           </div>
 
-          {/* Live Room Participants & Lock Control */}
-          <div className="pt-3 border-t border-zinc-100 flex flex-wrap items-center justify-between gap-2.5">
-            <div className="flex flex-wrap items-center gap-1.5 min-w-0">
-              <span className="text-[11px] font-semibold text-zinc-500 mr-1">
-                At Table {table.tableNumber}:
-              </span>
-              {participants.map((p) => (
-                <span
-                  key={p}
-                  className="px-2 py-0.5 rounded-md bg-zinc-100 text-[11px] font-medium text-[#18181B] truncate max-w-[120px]"
-                >
-                  {p}
+          {/* Live Room Participants & Lock Control (Dine-In Only) */}
+          {!isPickup && (
+            <div className="pt-3 border-t border-[#E7E2D8] flex flex-wrap items-center justify-between gap-2.5">
+              <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                <span className="text-[11px] font-semibold text-stone-500 mr-1">
+                  At Table {table.tableNumber}:
                 </span>
-              ))}
-            </div>
+                {participants.map((p) => (
+                  <span
+                    key={p}
+                    className="px-2 py-0.5 rounded-md bg-stone-100 text-[11px] font-medium text-[#1C1917] truncate max-w-[120px]"
+                  >
+                    {p}
+                  </span>
+                ))}
+              </div>
 
-            <button
-              type="button"
-              onClick={handleToggleLock}
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-semibold transition-colors cursor-pointer shrink-0 ${
-                cartLocked
-                  ? 'border-amber-300 bg-amber-50 text-amber-900'
-                  : 'border-zinc-200 bg-white text-zinc-700 hover:bg-zinc-50'
-              }`}
-            >
-              {cartLocked ? (
-                <>
-                  <Lock className="w-3.5 h-3.5" />
-                  Unlock Cart ({lockedBy || 'Host'})
-                </>
-              ) : (
-                <>
-                  <Unlock className="w-3.5 h-3.5 text-[#B45309]" />
-                  Lock Cart Before Ordering
-                </>
-              )}
-            </button>
-          </div>
+              <button
+                type="button"
+                onClick={handleToggleLock}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-semibold transition-colors cursor-pointer shrink-0 ${
+                  cartLocked
+                    ? 'border-amber-300 bg-amber-50 text-amber-900'
+                    : 'border-[#E7E2D8] bg-[#FFFDF9] text-stone-700 hover:bg-[#FAF8F5]'
+                }`}
+              >
+                {cartLocked ? (
+                  <>
+                    <Lock className="w-3.5 h-3.5" />
+                    Unlock Cart ({lockedBy || 'Host'})
+                  </>
+                ) : (
+                  <>
+                    <Unlock className="w-3.5 h-3.5 text-[#B45309]" />
+                    Lock Cart Before Ordering
+                  </>
+                )}
+              </button>
+            </div>
+          )}
         </div>
 
         {/* Live Waiter Request Status Banner */}
@@ -792,14 +1019,16 @@ export const CustomerOrdering: React.FC<CustomerOrderingProps> = ({
 
         {/* Live Order Tracker Card */}
         {showTracker && (
-          <div className="bg-white border border-amber-200 rounded-2xl p-4 sm:p-5 mb-5">
+          <div className="bg-[#FFFDF9] border border-amber-200 rounded-2xl p-4 sm:p-5 mb-5">
             <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
               <div className="min-w-0">
                 <div className="flex items-center gap-2 flex-wrap">
-                  <span className="font-mono text-sm font-bold text-[#18181B]">
+                  <span className="font-mono text-sm font-bold text-[#1C1917]">
                     {activeOrder.orderNumber}
                   </span>
-                  <span className="text-xs text-zinc-500">· Table {activeOrder.tableNumber}</span>
+                  <span className="text-xs text-stone-500">
+                    · {activeOrder.orderType === 'pickup' ? `Pack & Pickup (${activeOrder.pickupSlotLabel || 'Scheduled'})` : `Table ${activeOrder.tableNumber}`}
+                  </span>
                   {activeOrder.estimatedPrepMinutes && activeOrder.status !== 'served' && activeOrder.status !== 'rejected' && (
                     <span className="inline-flex items-center gap-1 font-mono text-[11px] font-semibold text-[#B45309] bg-amber-50 px-2 py-0.5 rounded">
                       <Clock className="w-3 h-3" />
@@ -807,30 +1036,34 @@ export const CustomerOrdering: React.FC<CustomerOrderingProps> = ({
                     </span>
                   )}
                 </div>
-                <p className="text-xs text-zinc-600 mt-0.5">
+                <p className="text-xs text-stone-600 mt-0.5">
                   Total ₹{activeOrder.total} ·{' '}
                   {activeOrder.paymentStatus === 'paid_verified'
-                    ? 'Paid (Counter Verified)'
+                    ? activeOrder.paymentMethod === 'razorpay_online'
+                      ? 'Paid Online (Verified)'
+                      : 'Paid (Counter Verified)'
                     : activeOrder.paymentStatus === 'counter_requested'
                     ? 'Counter Settlement Requested'
                     : 'Pay at Counter'}
                 </p>
               </div>
               <div className="flex items-center gap-2 shrink-0 flex-wrap">
-                <button
-                  type="button"
-                  onClick={() => setSplitModalOpen(true)}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-zinc-200 bg-white text-xs font-semibold text-[#18181B] hover:bg-zinc-50 cursor-pointer"
-                >
-                  <Split className="w-3.5 h-3.5 text-[#B45309]" />
-                  Split Bill &amp; Pay
-                </button>
+                {activeOrder.orderType !== 'pickup' && (
+                  <button
+                    type="button"
+                    onClick={() => setSplitModalOpen(true)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#E7E2D8] bg-[#FFFDF9] text-xs font-semibold text-[#1C1917] hover:bg-[#FAF8F5] cursor-pointer"
+                  >
+                    <Split className="w-3.5 h-3.5 text-[#B45309]" />
+                    Split Bill &amp; Pay
+                  </button>
+                )}
                 <StatusBadge status={activeOrder.status} />
                 {['served', 'rejected'].includes(activeOrder.status) && (
                   <button
                     type="button"
                     onClick={() => setDismissedTrackerId(activeOrder.id)}
-                    className="p-1.5 rounded-lg text-zinc-400 hover:text-[#18181B] cursor-pointer"
+                    className="p-1.5 rounded-lg text-stone-400 hover:text-[#1C1917] cursor-pointer"
                   >
                     <X className="w-4 h-4" />
                   </button>
@@ -1081,15 +1314,17 @@ export const CustomerOrdering: React.FC<CustomerOrderingProps> = ({
             )}
           </div>
 
-          {/* Desktop Group Cart Sidebar */}
-          <aside className="hidden lg:block lg:col-span-4 min-w-0 w-full sticky top-20 bg-white border border-zinc-200 rounded-2xl p-6">
-            <div className="flex items-center justify-between pb-4 border-b border-zinc-200 gap-2">
+          {/* Desktop Group / Pickup Cart Sidebar */}
+          <aside className="hidden lg:block lg:col-span-4 min-w-0 w-full sticky top-20 bg-[#FFFDF9] border border-[#E7E2D8] rounded-2xl p-6">
+            <div className="flex items-center justify-between pb-4 border-b border-[#E7E2D8] gap-2">
               <div className="min-w-0">
-                <h2 className="font-display text-lg font-bold text-[#18181B] truncate">
-                  Table {table.tableNumber} Group Cart
+                <h2 className="font-display text-lg font-bold text-[#1C1917] truncate">
+                  {isPickup ? 'Pack & Pickup Basket' : `Table ${table.tableNumber} Group Cart`}
                 </h2>
-                <p className="text-xs text-zinc-500">
-                  {cartLocked
+                <p className="text-xs text-stone-500">
+                  {isPickup
+                    ? 'Prepay online & collect freshly packed at your slot'
+                    : cartLocked
                     ? `Locked by ${lockedBy || 'Host'} — ready to confirm`
                     : 'Shared live with everyone at your table'}
                 </p>
@@ -1101,9 +1336,11 @@ export const CustomerOrdering: React.FC<CustomerOrderingProps> = ({
 
             {cartItems.length === 0 ? (
               <div className="py-12 text-center">
-                <UtensilsCrossed className="w-8 h-8 text-zinc-300 mx-auto mb-2" />
-                <p className="text-sm text-zinc-500">
-                  Tap Add on any dish to start your table&apos;s group order.
+                <UtensilsCrossed className="w-8 h-8 text-stone-300 mx-auto mb-2" />
+                <p className="text-sm text-stone-500">
+                  {isPickup
+                    ? 'Tap Add on any dish to pack your prepaid pickup order.'
+                    : "Tap Add on any dish to start your table's group order."}
                 </p>
               </div>
             ) : (
@@ -1220,9 +1457,10 @@ export const CustomerOrdering: React.FC<CustomerOrderingProps> = ({
                   />
                 </div>
 
+                {renderPickupSchedulingControls()}
                 {renderLoyaltyOptIn()}
 
-                <div className="space-y-1.5 pt-3 mt-3 border-t border-zinc-200 text-xs text-zinc-600">
+                <div className="space-y-1.5 pt-3 mt-3 border-t border-[#E7E2D8] text-xs text-stone-600">
                   <div className="flex justify-between">
                     <span>Subtotal</span>
                     <span className="font-mono tabular-nums">₹{subtotal}</span>
@@ -1237,7 +1475,7 @@ export const CustomerOrdering: React.FC<CustomerOrderingProps> = ({
                     <span>GST (5% · CGST + SGST)</span>
                     <span className="font-mono tabular-nums">₹{gst}</span>
                   </div>
-                  <div className="flex justify-between text-base font-bold text-[#18181B] pt-1">
+                  <div className="flex justify-between text-base font-bold text-[#1C1917] pt-1">
                     <span>Total</span>
                     <span className="font-mono tabular-nums">₹{grandTotal}</span>
                   </div>
@@ -1251,10 +1489,16 @@ export const CustomerOrdering: React.FC<CustomerOrderingProps> = ({
                   type="button"
                   disabled={submitting}
                   onClick={handlePlaceOrder}
-                  className="mt-4 w-full py-3 rounded-xl bg-[#FACC15] text-[#18181B] text-sm font-semibold hover:bg-[#EAB308] disabled:opacity-50 transition-colors flex items-center justify-center gap-2 cursor-pointer"
+                  className="mt-4 w-full py-3 rounded-xl bg-[#FACC15] text-[#1C1917] text-sm font-semibold hover:bg-[#EAB308] disabled:opacity-50 transition-colors flex items-center justify-center gap-2 cursor-pointer"
                 >
                   <ChefHat className="w-4 h-4" />
-                  {submitting ? 'Confirming Order...' : `Confirm Group Order · ₹${grandTotal}`}
+                  {submitting
+                    ? isPickup
+                      ? 'Opening Online Payment...'
+                      : 'Confirming Order...'
+                    : isPickup
+                    ? `Pay Online & Place Pickup · ₹${grandTotal}`
+                    : `Confirm Group Order · ₹${grandTotal}`}
                 </button>
               </>
             )}
@@ -1264,15 +1508,17 @@ export const CustomerOrdering: React.FC<CustomerOrderingProps> = ({
 
       {/* Mobile Sticky Bottom Cart Trigger */}
       {totalItemsCount > 0 && (
-        <div className="lg:hidden fixed bottom-0 left-0 right-0 z-30 p-3 bg-gradient-to-t from-white via-white to-transparent">
+        <div className="lg:hidden fixed bottom-0 left-0 right-0 z-30 p-3 bg-gradient-to-t from-[#FAF8F5] via-[#FAF8F5] to-transparent">
           <button
             type="button"
             onClick={() => setCartOpen(true)}
-            className="w-full h-12 px-4 rounded-xl bg-[#FACC15] text-[#18181B] font-semibold text-sm flex items-center justify-between gap-2 shadow-lg active:scale-[0.98] transition-transform cursor-pointer"
+            className="w-full h-12 px-4 rounded-xl bg-[#FACC15] text-[#1C1917] font-semibold text-sm flex items-center justify-between gap-2 shadow-lg active:scale-[0.98] transition-transform cursor-pointer"
           >
             <span className="inline-flex items-center gap-2 min-w-0 truncate">
               <ShoppingBag className="w-4 h-4 shrink-0" />
-              <span className="truncate">{totalItemsCount} items in Group Cart</span>
+              <span className="truncate">
+                {totalItemsCount} items in {isPickup ? 'Pickup' : 'Group Cart'}
+              </span>
             </span>
             <span className="font-mono tabular-nums shrink-0">₹{grandTotal} · Review</span>
           </button>
@@ -1281,16 +1527,20 @@ export const CustomerOrdering: React.FC<CustomerOrderingProps> = ({
 
       {/* Mobile Cart Bottom Sheet */}
       {cartOpen && (
-        <div className="lg:hidden fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-end">
-          <div className="bg-white w-full max-w-full rounded-t-3xl p-4 sm:p-5 max-h-[88vh] flex flex-col">
-            <div className="w-10 h-1.5 bg-slate-300 rounded-full mx-auto mb-3 shrink-0" />
-            <div className="flex items-center justify-between pb-3 border-b border-slate-200 gap-2 shrink-0">
+        <div className="lg:hidden fixed inset-0 z-50 bg-stone-900/50 backdrop-blur-xs flex items-end">
+          <div className="bg-[#FFFDF9] w-full max-w-full rounded-t-3xl p-4 sm:p-5 max-h-[88vh] flex flex-col">
+            <div className="w-10 h-1.5 bg-stone-300 rounded-full mx-auto mb-3 shrink-0" />
+            <div className="flex items-center justify-between pb-3 border-b border-[#E7E2D8] gap-2 shrink-0">
               <div className="min-w-0">
-                <h3 className="font-display text-lg font-bold text-[#0F172A] truncate">
-                  Table {table.tableNumber} Group Order
+                <h3 className="font-display text-lg font-bold text-[#1C1917] truncate">
+                  {isPickup ? 'Pack & Pickup Order' : `Table ${table.tableNumber} Group Order`}
                 </h3>
-                <p className="text-xs text-slate-500">
-                  {cartLocked ? `Cart locked by ${lockedBy || 'Host'}` : 'Review items from everyone at your table'}
+                <p className="text-xs text-stone-500">
+                  {isPickup
+                    ? 'Prepay online & collect hot at your selected time'
+                    : cartLocked
+                    ? `Cart locked by ${lockedBy || 'Host'}`
+                    : 'Review items from everyone at your table'}
                 </p>
               </div>
               <button
@@ -1404,16 +1654,17 @@ export const CustomerOrdering: React.FC<CustomerOrderingProps> = ({
                   placeholder="Any allergy or cooking instruction for the chef..."
                   className="w-full px-3 py-2 rounded-xl border border-zinc-200 text-sm mb-2"
                 />
+                {renderPickupSchedulingControls()}
                 {renderLoyaltyOptIn()}
               </div>
             </div>
 
-            <div className="flex items-center justify-between text-xs text-zinc-600 mb-3 px-1 pt-2 border-t border-zinc-100 shrink-0">
+            <div className="flex items-center justify-between text-xs text-stone-600 mb-3 px-1 pt-2 border-t border-[#E7E2D8] shrink-0">
               <span>
                 Subtotal ₹{subtotal}
                 {discountAmount > 0 ? ` - ₹${discountAmount}` : ''} + GST ₹{gst}
               </span>
-              <span className="font-mono font-bold text-[#18181B] tabular-nums">₹{grandTotal}</span>
+              <span className="font-mono font-bold text-[#1C1917] tabular-nums">₹{grandTotal}</span>
             </div>
 
             {submitError && <p className="text-xs text-red-600 mb-2">{submitError}</p>}
@@ -1422,9 +1673,15 @@ export const CustomerOrdering: React.FC<CustomerOrderingProps> = ({
               type="button"
               disabled={submitting || cartItems.length === 0}
               onClick={handlePlaceOrder}
-              className="w-full h-12 rounded-xl bg-[#FACC15] text-[#18181B] font-semibold text-sm flex items-center justify-center gap-2 disabled:opacity-50 shrink-0"
+              className="w-full h-12 rounded-xl bg-[#FACC15] text-[#1C1917] font-semibold text-sm flex items-center justify-center gap-2 disabled:opacity-50 shrink-0"
             >
-              {submitting ? 'Confirming...' : `Place Group Order · ₹${grandTotal}`}
+              {submitting
+                ? isPickup
+                  ? 'Opening Online Payment...'
+                  : 'Confirming...'
+                : isPickup
+                ? `Pay Online & Place Pickup · ₹${grandTotal}`
+                : `Place Group Order · ₹${grandTotal}`}
             </button>
           </div>
         </div>

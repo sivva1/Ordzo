@@ -39,6 +39,7 @@ export const ExploreRestaurants: React.FC<ExploreRestaurantsProps> = ({
   onOpenOwnerPortal,
 }) => {
   const [liveProfiles, setLiveProfiles] = useState<PublicProfile[]>([]);
+  const [showSampleShowcase, setShowSampleShowcase] = useState(false);
   const [loading, setLoading] = useState(true);
 
   const [searchQuery, setSearchQuery] = useState('');
@@ -50,6 +51,7 @@ export const ExploreRestaurants: React.FC<ExploreRestaurantsProps> = ({
   const [sortBy, setSortBy] = useState<SortOption>('featured');
 
   const [userCoords, setUserCoords] = useState<{ lat: number; lng: number } | null>(null);
+  const [detectedCity, setDetectedCity] = useState<string>('');
   const [locating, setLocating] = useState(false);
   const [locationError, setLocationError] = useState<string | null>(null);
 
@@ -73,8 +75,9 @@ export const ExploreRestaurants: React.FC<ExploreRestaurantsProps> = ({
     };
   }, []);
 
-  // Merge live Firestore approved listings with curated Ordzo directory showcases (deduped by id/slug)
+  // Show only real live Firestore restaurants by default; sample showcase can be previewed optionally
   const allProfiles = useMemo(() => {
+    if (!showSampleShowcase) return liveProfiles;
     const map = new Map<string, PublicProfile>();
     liveProfiles.forEach((p) => map.set(p.id, p));
     DEMO_DISCOVERY_PROFILES.forEach((d) => {
@@ -83,7 +86,7 @@ export const ExploreRestaurants: React.FC<ExploreRestaurantsProps> = ({
       }
     });
     return Array.from(map.values());
-  }, [liveProfiles]);
+  }, [liveProfiles, showSampleShowcase]);
 
   const cities = useMemo(() => {
     const set = new Set<string>();
@@ -105,13 +108,21 @@ export const ExploreRestaurants: React.FC<ExploreRestaurantsProps> = ({
   const enrichedProfiles = useMemo(() => {
     return allProfiles.map((p) => {
       const liveStatus = getLiveOpenStatus(p.openingHours);
+      const hasValidCoords =
+        typeof p.latitude === 'number' &&
+        Number.isFinite(p.latitude) &&
+        typeof p.longitude === 'number' &&
+        Number.isFinite(p.longitude);
       const distanceKm =
-        userCoords && p.latitude !== null && p.longitude !== null
-          ? haversineKm(userCoords.lat, userCoords.lng, p.latitude, p.longitude)
+        userCoords && hasValidCoords
+          ? haversineKm(userCoords.lat, userCoords.lng, p.latitude!, p.longitude!)
           : null;
-      return { profile: p, liveStatus, distanceKm };
+      const sameDetectedCity =
+        Boolean(detectedCity) &&
+        p.city.trim().toLowerCase() === detectedCity.trim().toLowerCase();
+      return { profile: p, liveStatus, distanceKm, sameDetectedCity };
     });
-  }, [allProfiles, userCoords]);
+  }, [allProfiles, userCoords, detectedCity]);
 
   const filteredProfiles = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -141,8 +152,11 @@ export const ExploreRestaurants: React.FC<ExploreRestaurantsProps> = ({
 
     list.sort((a, b) => {
       if (sortBy === 'nearest') {
-        const da = a.distanceKm ?? 99999;
-        const db = b.distanceKm ?? 99999;
+        if (a.sameDetectedCity !== b.sameDetectedCity && a.distanceKm === null && b.distanceKm === null) {
+          return a.sameDetectedCity ? -1 : 1;
+        }
+        const da = a.distanceKm ?? (a.sameDetectedCity ? 50000 : 99999);
+        const db = b.distanceKm ?? (b.sameDetectedCity ? 50000 : 99999);
         return da - db;
       }
       if (sortBy === 'highest_rated') {
@@ -193,24 +207,66 @@ export const ExploreRestaurants: React.FC<ExploreRestaurantsProps> = ({
     [filteredProfiles]
   );
 
-  const handleRequestLocation = () => {
+  const tryApproxIpLocation = async (): Promise<boolean> => {
+    try {
+      const res = await fetch('/api/location/approx');
+      const data = (await res.json()) as {
+        ok?: boolean;
+        city?: string;
+        lat?: number;
+        lng?: number;
+      };
+      if (data.ok && typeof data.lat === 'number' && typeof data.lng === 'number') {
+        setUserCoords({ lat: data.lat, lng: data.lng });
+        if (data.city) setDetectedCity(data.city);
+        setSortBy('nearest');
+        return true;
+      }
+    } catch {
+      // fall through
+    }
+    return false;
+  };
+
+  const handleRequestLocation = async () => {
     setLocationError(null);
+    setLocating(true);
+
     if (!navigator.geolocation) {
-      setLocationError('Location lookup is unavailable in this browser. Choose a city manually.');
+      const ok = await tryApproxIpLocation();
+      if (!ok) {
+        setLocationError('Location lookup is unavailable here. Choose your city from the dropdown.');
+      }
+      setLocating(false);
       return;
     }
-    setLocating(true);
+
     navigator.geolocation.getCurrentPosition(
-      (pos) => {
-        setUserCoords({ lat: pos.coords.latitude, lng: pos.coords.longitude });
+      async (pos) => {
+        const coords = { lat: pos.coords.latitude, lng: pos.coords.longitude };
+        setUserCoords(coords);
         setSortBy('nearest');
+        try {
+          const rev = await fetch(
+            `/api/location/reverse?lat=${encodeURIComponent(coords.lat)}&lng=${encodeURIComponent(coords.lng)}`
+          );
+          const geo = (await rev.json()) as { ok?: boolean; city?: string };
+          if (geo.ok && geo.city) {
+            setDetectedCity(geo.city);
+          }
+        } catch {
+          // non-blocking
+        }
         setLocating(false);
       },
-      () => {
-        setLocationError('Location access declined. You can filter by city and locality below.');
+      async () => {
+        const ok = await tryApproxIpLocation();
+        if (!ok) {
+          setLocationError('GPS permission declined. Select your city manually in the dropdown.');
+        }
         setLocating(false);
       },
-      { enableHighAccuracy: false, timeout: 7000 }
+      { enableHighAccuracy: false, timeout: 8000, maximumAge: 120000 }
     );
   };
 
@@ -225,9 +281,9 @@ export const ExploreRestaurants: React.FC<ExploreRestaurantsProps> = ({
   };
 
   return (
-    <div className="min-h-screen w-full max-w-full overflow-x-clip bg-[#FAFAFA] text-[#18181B]">
+    <div className="min-h-screen w-full max-w-full overflow-x-clip bg-[#FAF8F5] text-[#1C1917]">
       {/* Top Navigation */}
-      <header className="sticky top-0 z-40 bg-white/95 backdrop-blur-md border-b border-zinc-200">
+      <header className="sticky top-0 z-40 bg-[#FFFDF9]/95 backdrop-blur-md border-b border-[#E7E2D8]">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
             <button
@@ -326,20 +382,23 @@ export const ExploreRestaurants: React.FC<ExploreRestaurantsProps> = ({
                   type="button"
                   onClick={() => {
                     setUserCoords(null);
+                    setDetectedCity('');
                     if (sortBy === 'nearest') setSortBy('featured');
                   }}
                   className="flex-1 h-11 px-3.5 rounded-xl border border-amber-300 bg-amber-50 text-[#B45309] text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
                 >
                   <Compass className="w-4 h-4 shrink-0" />
-                  <span>Near Me Active</span>
-                  <X className="w-3.5 h-3.5 ml-1" />
+                  <span className="truncate">
+                    {detectedCity ? `Near ${detectedCity}` : 'Near Me Active'}
+                  </span>
+                  <X className="w-3.5 h-3.5 ml-1 shrink-0" />
                 </button>
               ) : (
                 <button
                   type="button"
                   disabled={locating}
                   onClick={handleRequestLocation}
-                  className="flex-1 h-11 px-3.5 rounded-xl border border-zinc-200 bg-white text-[#18181B] text-xs font-semibold hover:bg-zinc-50 inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60"
+                  className="flex-1 h-11 px-3.5 rounded-xl border border-[#E2DCD0] bg-white text-[#1C1917] text-xs font-semibold hover:bg-[#F4F1EA] inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60"
                 >
                   <Compass className="w-4 h-4 text-[#B45309] shrink-0" />
                   {locating ? 'Locating...' : 'Use My Location'}
@@ -539,25 +598,50 @@ export const ExploreRestaurants: React.FC<ExploreRestaurantsProps> = ({
         {loading ? (
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
             {[1, 2, 3].map((i) => (
-              <div key={i} className="h-80 bg-white border border-zinc-200 rounded-2xl animate-pulse" />
+              <div key={i} className="h-80 bg-[#FFFDF9] border border-[#E7E2D8] rounded-2xl animate-pulse" />
             ))}
           </div>
         ) : filteredProfiles.length === 0 ? (
-          <div className="bg-white border border-zinc-200 rounded-2xl p-10 text-center space-y-3">
-            <Store className="w-10 h-10 text-zinc-300 mx-auto" />
-            <h3 className="font-display text-lg font-bold text-[#18181B]">
-              No restaurants match these filters
+          <div className="bg-[#FFFDF9] border border-[#E7E2D8] rounded-2xl p-10 text-center space-y-3">
+            <Store className="w-10 h-10 text-stone-300 mx-auto" />
+            <h3 className="font-display text-lg font-bold text-[#1C1917]">
+              {liveProfiles.length === 0 && !showSampleShowcase
+                ? 'Restaurants in your area are onboarding now'
+                : 'No restaurants match these filters'}
             </h3>
-            <p className="text-sm text-zinc-600 max-w-md mx-auto">
-              Try clearing your locality or budget filter to explore all dining spaces across India.
+            <p className="text-sm text-stone-600 max-w-md mx-auto">
+              {liveProfiles.length === 0 && !showSampleShowcase
+                ? 'Launch directory is clean and ready for live restaurants. Register your outlet in 2 minutes or preview sample showcase listings.'
+                : 'Try clearing your locality or budget filter to explore all dining spaces.'}
             </p>
-            <button
-              type="button"
-              onClick={resetFilters}
-              className="px-4 py-2 rounded-lg bg-[#FACC15] text-[#18181B] text-xs font-semibold hover:bg-[#EAB308] cursor-pointer"
-            >
-              Show All Restaurants
-            </button>
+            <div className="flex flex-wrap items-center justify-center gap-2.5 pt-1">
+              {liveProfiles.length === 0 && !showSampleShowcase ? (
+                <>
+                  <button
+                    type="button"
+                    onClick={onOpenOwnerPortal}
+                    className="px-4 py-2 rounded-lg bg-[#FACC15] text-[#1C1917] text-xs font-semibold hover:bg-[#EAB308] cursor-pointer"
+                  >
+                    List Your Restaurant (₹1/day)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowSampleShowcase(true)}
+                    className="px-4 py-2 rounded-lg border border-[#E2DCD0] bg-white text-[#1C1917] text-xs font-semibold hover:bg-[#F4F1EA] cursor-pointer"
+                  >
+                    Preview Sample Profiles
+                  </button>
+                </>
+              ) : (
+                <button
+                  type="button"
+                  onClick={resetFilters}
+                  className="px-4 py-2 rounded-lg bg-[#FACC15] text-[#1C1917] text-xs font-semibold hover:bg-[#EAB308] cursor-pointer"
+                >
+                  Show All Restaurants
+                </button>
+              )}
+            </div>
           </div>
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">

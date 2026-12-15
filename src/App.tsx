@@ -27,6 +27,7 @@ type RouteView =
   | { type: 'onboarding' }
   | { type: 'super_admin' }
   | { type: 'kds_demo' }
+  | { type: 'pickup'; restaurantId: string }
   | {
       type: 'menu';
       restaurantId: string;
@@ -41,8 +42,8 @@ const DEFAULT_PLATFORM_CONFIG: PlatformPlanConfig = {
   yearlyPriceInr: 365,
   trialDays: 7,
   graceDays: 5,
-  supportPhone: '+91 98450 50120',
-  supportEmail: 'hello@ordzo.in',
+  supportPhone: '+91 92587 46396',
+  supportEmail: 'vrindart7@gmail.com',
 };
 
 function parseAppRoute(): RouteView {
@@ -58,6 +59,12 @@ function parseAppRoute(): RouteView {
     }
     if (segments[0] === 'restaurant' && segments[1]) {
       return { type: 'public_profile', slug: decodeURIComponent(segments[1]) };
+    }
+    if (segments[0] === 'pickup' && segments[1]) {
+      return {
+        type: 'pickup',
+        restaurantId: decodeURIComponent(segments[1]),
+      };
     }
     if (segments[0] === 'menu' && segments[1] && segments[2]) {
       return {
@@ -82,7 +89,7 @@ function parseAppRoute(): RouteView {
     }
   }
 
-  // Clean pathname support (/explore, /restaurant/:slug)
+  // Clean pathname support (/explore, /restaurant/:slug, /pickup/:restaurantId)
   const pathname = window.location.pathname || '/';
   const pathSegments = pathname.split('/').filter(Boolean);
   if (pathSegments[0] === 'explore') {
@@ -90,6 +97,9 @@ function parseAppRoute(): RouteView {
   }
   if (pathSegments[0] === 'restaurant' && pathSegments[1]) {
     return { type: 'public_profile', slug: decodeURIComponent(pathSegments[1]) };
+  }
+  if (pathSegments[0] === 'pickup' && pathSegments[1]) {
+    return { type: 'pickup', restaurantId: decodeURIComponent(pathSegments[1]) };
   }
 
   return { type: 'landing' };
@@ -212,6 +222,21 @@ function AppRouter() {
         onOpenDemoQrMenu={(restId, tblId, token) =>
           navigate(`#/menu/${restId}/${tblId}?t=${encodeURIComponent(token)}&fromDiscovery=1`)
         }
+        onOpenPickupOrder={(restId) => navigate(`#/pickup/${encodeURIComponent(restId)}`)}
+      />
+    );
+  }
+
+  if (route.type === 'pickup') {
+    return (
+      <CustomerOrdering
+        restaurantId={route.restaurantId}
+        tableId="pickup"
+        qrToken="pickup_prepaid"
+        orderMode="pickup"
+        fromDiscovery
+        onOpenPublicProfile={(slug) => navigate(`/restaurant/${encodeURIComponent(slug)}`)}
+        onBackHome={() => navigate('/')}
       />
     );
   }
@@ -246,10 +271,10 @@ function AppRouter() {
   if (route.type === 'super_admin') {
     if (!authReady || loadingOwner) {
       return (
-        <div className="min-h-screen bg-[#FAFAFA] flex items-center justify-center p-6">
-          <div className="max-w-sm w-full bg-white border border-zinc-200 rounded-2xl p-8 text-center">
+        <div className="min-h-screen bg-[#FAF8F5] flex items-center justify-center p-6">
+          <div className="max-w-sm w-full bg-[#FFFDF9] border border-[#E7E2D8] rounded-2xl p-8 text-center">
             <div className="w-8 h-8 border-2 border-[#B45309] border-t-transparent rounded-full animate-spin mx-auto mb-3" />
-            <p className="text-sm text-zinc-600">Verifying platform access...</p>
+            <p className="text-sm text-stone-600">Verifying platform access...</p>
           </div>
         </div>
       );
@@ -283,10 +308,10 @@ function AppRouter() {
   if (route.type === 'owner' || route.type === 'onboarding') {
     if (!authReady || loadingOwner) {
       return (
-        <div className="min-h-screen bg-[#FAFAFA] flex items-center justify-center p-6">
-          <div className="max-w-sm w-full bg-white border border-zinc-200 rounded-2xl p-8 text-center">
+        <div className="min-h-screen bg-[#FAF8F5] flex items-center justify-center p-6">
+          <div className="max-w-sm w-full bg-[#FFFDF9] border border-[#E7E2D8] rounded-2xl p-8 text-center">
             <div className="w-8 h-8 border-2 border-[#B45309] border-t-transparent rounded-full animate-spin mx-auto mb-3" />
-            <p className="text-sm text-zinc-600">Loading your workspace...</p>
+            <p className="text-sm text-stone-600">Loading your workspace...</p>
           </div>
         </div>
       );

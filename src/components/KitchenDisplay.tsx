@@ -186,10 +186,10 @@ export const KitchenDisplay: React.FC<KitchenDisplayProps> = ({
   return (
     <div
       className={`min-h-screen w-full max-w-full overflow-x-clip flex flex-col transition-colors ${
-        dark ? 'bg-slate-950 text-slate-100' : 'bg-slate-100 text-[#0F172A]'
+        dark ? 'bg-[#141416] text-stone-100' : 'bg-[#FAF8F5] text-[#1C1917]'
       }`}
     >
-      <header className="bg-[#18181B] text-white px-3 sm:px-6 h-16 flex items-center justify-between gap-3 shrink-0 border-b border-zinc-800">
+      <header className="bg-[#1C1917] text-white px-3 sm:px-6 h-16 flex items-center justify-between gap-3 shrink-0 border-b border-stone-800">
         <div className="flex items-center gap-2.5 sm:gap-4 min-w-0 flex-1">
           <button
             type="button"
@@ -235,12 +235,12 @@ export const KitchenDisplay: React.FC<KitchenDisplayProps> = ({
             type="button"
             onClick={handleToggleTheme}
             aria-label="Toggle KDS theme"
-            className="p-2 rounded-lg bg-white/10 hover:bg-white/20 text-slate-200 cursor-pointer"
+            className="p-2 rounded-lg bg-white/10 hover:bg-white/20 text-stone-200 cursor-pointer"
           >
             {dark ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
           </button>
 
-          <span className="hidden md:inline text-xs font-mono tabular-nums text-slate-300">
+          <span className="hidden md:inline text-xs font-mono tabular-nums text-stone-300">
             Active: {orders.filter((o) => !['served', 'rejected'].includes(o.status)).length}
           </span>
         </div>
@@ -250,7 +250,7 @@ export const KitchenDisplay: React.FC<KitchenDisplayProps> = ({
       {activeWaiterCalls.length > 0 && (
         <div
           className={`px-4 sm:px-6 py-3 border-b ${
-            dark ? 'bg-amber-950/40 border-amber-800/60' : 'bg-amber-50 border-amber-200'
+            dark ? 'bg-amber-950/35 border-amber-800/50' : 'bg-[#FEF7E0] border-amber-200'
           }`}
         >
           <div className="flex flex-wrap items-center gap-3">
@@ -266,11 +266,11 @@ export const KitchenDisplay: React.FC<KitchenDisplayProps> = ({
               <div
                 key={call.id}
                 className={`inline-flex items-center gap-2 rounded-lg px-3 py-1.5 text-xs border ${
-                  dark ? 'bg-slate-900 border-amber-700/60' : 'bg-white border-amber-200'
+                  dark ? 'bg-[#1D1D20] border-amber-700/50' : 'bg-[#FFFDF9] border-amber-200'
                 }`}
               >
                 <span className="font-mono font-bold">Table {call.tableNumber}</span>
-                <span className={dark ? 'text-slate-300' : 'text-slate-600'}>{call.reason}</span>
+                <span className={dark ? 'text-stone-300' : 'text-stone-600'}>{call.reason}</span>
                 {call.status === 'pending' && (
                   <button
                     type="button"
@@ -283,7 +283,7 @@ export const KitchenDisplay: React.FC<KitchenDisplayProps> = ({
                 <button
                   type="button"
                   onClick={() => onUpdateWaiterCall(call.id, 'resolved')}
-                  className="px-2 py-0.5 rounded bg-[#FACC15] text-[#18181B] font-semibold hover:bg-[#EAB308] cursor-pointer"
+                  className="px-2 py-0.5 rounded bg-[#FACC15] text-[#1C1917] font-semibold hover:bg-[#EAB308] cursor-pointer"
                 >
                   Resolve
                 </button>
@@ -302,12 +302,12 @@ export const KitchenDisplay: React.FC<KitchenDisplayProps> = ({
               <section
                 key={col.status}
                 className={`border rounded-xl flex flex-col min-w-0 md:max-h-[calc(100vh-140px)] ${
-                  dark ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-200'
+                  dark ? 'bg-[#1D1D20] border-[#2C2C32]' : 'bg-[#FFFDF9] border-[#E7E2D8]'
                 }`}
               >
                 <div
                   className={`px-4 py-3 rounded-t-xl border-b flex items-center justify-between ${
-                    dark ? `${col.darkHeader} border-slate-800` : `${col.lightHeader} border-slate-200`
+                    dark ? `${col.darkHeader} border-[#2C2C32]` : `${col.lightHeader} border-[#E7E2D8]`
                   }`}
                 >
                   <h2 className="font-display text-base font-bold">{col.title}</h2>
@@ -346,15 +346,34 @@ export const KitchenDisplay: React.FC<KitchenDisplayProps> = ({
                           <div className="flex items-start justify-between gap-2 mb-3">
                             <div className="min-w-0">
                               <div className="font-display text-xl font-extrabold leading-none">
-                                Table {order.tableNumber}
+                                {order.orderType === 'pickup'
+                                  ? 'Pack & Pickup'
+                                  : `Table ${order.tableNumber}`}
                               </div>
                               <div
                                 className={`font-mono text-xs mt-1 truncate ${
-                                  dark ? 'text-slate-400' : 'text-slate-500'
+                                  dark ? 'text-stone-400' : 'text-stone-500'
                                 }`}
                               >
                                 {order.orderNumber} · {order.customerName}
                               </div>
+                              {order.orderType === 'pickup' && (
+                                <div className="flex flex-wrap items-center gap-1.5 mt-1.5">
+                                  <span className="px-1.5 py-0.5 rounded bg-emerald-600 text-white text-[10px] font-bold uppercase tracking-wider">
+                                    PREPAID ONLINE
+                                  </span>
+                                  {order.pickupSlotLabel && (
+                                    <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 text-[10px] font-semibold">
+                                      {order.pickupSlotLabel}
+                                    </span>
+                                  )}
+                                  {order.customerPhone && (
+                                    <span className="font-mono text-[10px] text-stone-400">
+                                      {order.customerPhone}
+                                    </span>
+                                  )}
+                                </div>
+                              )}
                             </div>
                             <div className="flex flex-col items-end gap-1 shrink-0">
                                 <div

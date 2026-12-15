@@ -2,6 +2,7 @@ export type OrderStatus = 'new' | 'accepted' | 'preparing' | 'ready' | 'served' 
 export type WaiterCallStatus = 'pending' | 'acknowledged' | 'resolved';
 export type PlanStatus = 'active' | 'trial' | 'grace' | 'suspended';
 export type PaymentVerificationStatus = 'unpaid' | 'counter_requested' | 'paid_verified';
+export type OrderType = 'dine_in' | 'pickup';
 export type DashboardTheme = 'light' | 'dark';
 
 export type BudgetTier = '₹' | '₹₹' | '₹₹₹';
@@ -232,10 +233,14 @@ export interface Order {
   id: string;
   restaurantId: string;
   orderNumber: string;
+  orderType?: OrderType;
   tableId: string;
   tableNumber: string;
   tableToken: string;
   customerName: string;
+  customerPhone?: string;
+  pickupSlotLabel?: string;
+  pickupReadyAtIso?: string;
   items: OrderLineItem[];
   subtotal: number;
   discountAmount?: number;
@@ -245,7 +250,9 @@ export interface Order {
   specialInstructions: string;
   status: OrderStatus;
   paymentStatus?: PaymentVerificationStatus;
-  paymentMethod?: 'pay_at_counter' | 'upi_counter';
+  paymentMethod?: 'pay_at_counter' | 'upi_counter' | 'razorpay_online';
+  razorpayOrderId?: string;
+  razorpayPaymentId?: string;
   priceDigest: string;
   createdAtMs?: number;
   createdAt?: unknown;

@@ -46,6 +46,7 @@ import {
   WaiterCallStatus,
 } from '../types';
 import { auth, db, handleFirestoreError, OperationType } from './firebase';
+import { parseCoordinatesFromMapsUrl } from './openingHours';
 import { sanitizeHttpUrl, sanitizeImageSrc } from './sanitizeUrl';
 
 export interface LoyaltyCheckin {
@@ -1210,6 +1211,41 @@ export async function submitValidatedOrderToFirestore(input: {
   }
 }
 
+export async function submitPrepaidPickupOrderToFirestore(o: Order): Promise<void> {
+  const path = `restaurants/${o.restaurantId}/orders/${o.id}`;
+  try {
+    await setDoc(doc(db, 'restaurants', o.restaurantId, 'orders', o.id), {
+      restaurantId: o.restaurantId,
+      orderNumber: o.orderNumber,
+      orderType: 'pickup',
+      tableId: 'pickup',
+      tableNumber: 'Pickup',
+      tableToken: 'pickup_prepaid',
+      customerName: o.customerName,
+      customerPhone: o.customerPhone || '',
+      pickupSlotLabel: o.pickupSlotLabel || '15 mins',
+      pickupReadyAtIso: o.pickupReadyAtIso || '',
+      items: o.items,
+      subtotal: o.subtotal,
+      discountAmount: o.discountAmount || 0,
+      tax: o.tax,
+      total: o.total,
+      estimatedPrepMinutes: o.estimatedPrepMinutes || 15,
+      specialInstructions: o.specialInstructions,
+      status: 'new',
+      paymentStatus: 'paid_verified',
+      paymentMethod: 'razorpay_online',
+      razorpayOrderId: o.razorpayOrderId || '',
+      razorpayPaymentId: o.razorpayPaymentId || '',
+      priceDigest: o.priceDigest,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
 export async function incrementPopularCounts(restaurantId: string, itemIds: string[]) {
   const unique = Array.from(new Set(itemIds));
   for (const itemId of unique) {
@@ -1489,8 +1525,8 @@ export async function fetchPlatformPlanConfig(): Promise<PlatformPlanConfig> {
     yearlyPriceInr: 365,
     trialDays: 7,
     graceDays: 5,
-    supportPhone: '+91 98450 50120',
-    supportEmail: 'hello@ordzo.in',
+    supportPhone: '+91 92587 46396',
+    supportEmail: 'vrindart7@gmail.com',
   };
 }
 
@@ -1649,6 +1685,19 @@ export async function upsertOwnerPublicProfile(
   const path = `publicProfiles/${restaurant.id}`;
   const ref = doc(db, 'publicProfiles', restaurant.id);
 
+  const parsedCoords =
+    input.latitude === null || input.longitude === null
+      ? parseCoordinatesFromMapsUrl(input.mapsUrl)
+      : null;
+  const resolvedLat =
+    input.latitude !== null && Number.isFinite(input.latitude)
+      ? input.latitude
+      : parsedCoords?.lat ?? null;
+  const resolvedLng =
+    input.longitude !== null && Number.isFinite(input.longitude)
+      ? input.longitude
+      : parsedCoords?.lng ?? null;
+
   const sanitized = {
     slug: slugify(input.slug || input.name),
     name: input.name.trim().slice(0, FIELD_LIMITS.NAME_MAX) || restaurant.name,
@@ -1662,8 +1711,8 @@ export async function upsertOwnerPublicProfile(
     city: input.city.trim().slice(0, FIELD_LIMITS.CITY_MAX) || restaurant.city,
     locality: input.locality.trim().slice(0, FIELD_LIMITS.LOCALITY_MAX),
     address: input.address.trim().slice(0, 250),
-    latitude: input.latitude !== null && Number.isFinite(input.latitude) ? input.latitude : null,
-    longitude: input.longitude !== null && Number.isFinite(input.longitude) ? input.longitude : null,
+    latitude: resolvedLat,
+    longitude: resolvedLng,
     mapsUrl: sanitizeHttpUrl(input.mapsUrl).slice(0, 300),
     contactPhone: input.contactPhone.trim().slice(0, 30),
     whatsappNumber: input.whatsappNumber.trim().slice(0, 30),
@@ -1993,4 +2042,80 @@ export async function adminUpdateReviewStatus(
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
 }
+
+export async function adminDeleteRestaurantCascade(restaurantId: string): Promise<void> {
+  const path = `restaurants/${restaurantId}`;
+  try {
+    // Delete tableSessions and their nested cartItems first
+    const sessSnap = await getDocs(collection(db, 'restaurants', restaurantId, 'tableSessions'));
+    for (const sDoc of sessSnap.docs) {
+      const cartSnap = await getDocs(
+        collection(db, 'restaurants', restaurantId, 'tableSessions', sDoc.id, 'cartItems')
+      );
+      if (!cartSnap.empty) {
+        const b = writeBatch(db);
+        cartSnap.docs.forEach((c) => b.delete(c.ref));
+        await b.commit();
+      }
+      await deleteDoc(sDoc.ref);
+    }
+
+    // Delete standard restaurant subcollections
+    const subcols = [
+      'categories',
+      'menuItems',
+      'tables',
+      'orders',
+      'waiterCalls',
+      'customers',
+      'loyaltyCheckins',
+      'private',
+    ];
+    for (const colName of subcols) {
+      const snap = await getDocs(collection(db, 'restaurants', restaurantId, colName));
+      if (!snap.empty) {
+        for (let i = 0; i < snap.docs.length; i += 400) {
+          const b = writeBatch(db);
+          snap.docs.slice(i, i + 400).forEach((d) => b.delete(d.ref));
+          await b.commit();
+        }
+      }
+    }
+
+    // Delete public profile reviews + publicProfile doc
+    const reviewsSnap = await getDocs(collection(db, 'publicProfiles', restaurantId, 'reviews'));
+    if (!reviewsSnap.empty) {
+      for (let i = 0; i < reviewsSnap.docs.length; i += 400) {
+        const b = writeBatch(db);
+        reviewsSnap.docs.slice(i, i + 400).forEach((d) => b.delete(d.ref));
+        await b.commit();
+      }
+    }
+    await deleteDoc(doc(db, 'publicProfiles', restaurantId)).catch(() => {});
+
+    // Delete matching support tickets and listing reports
+    const ticketsSnap = await getDocs(
+      query(collection(db, 'supportTickets'), where('restaurantId', '==', restaurantId), limit(100))
+    );
+    if (!ticketsSnap.empty) {
+      const b = writeBatch(db);
+      ticketsSnap.docs.forEach((d) => b.delete(d.ref));
+      await b.commit();
+    }
+
+    const reportsSnap = await getDocs(
+      query(collection(db, 'reviewReports'), where('restaurantId', '==', restaurantId), limit(100))
+    );
+    if (!reportsSnap.empty) {
+      const b = writeBatch(db);
+      reportsSnap.docs.forEach((d) => b.delete(d.ref));
+      await b.commit();
+    }
+
+    await deleteDoc(doc(db, 'restaurants', restaurantId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
 

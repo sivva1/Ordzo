@@ -17,10 +17,12 @@ import {
   Sparkles,
   Store,
   Sun,
+  Trash2,
   X,
 } from 'lucide-react';
 import { User } from 'firebase/auth';
 import {
+  adminDeleteRestaurantCascade,
   adminModeratePublicProfile,
   adminResolveReport,
   adminUpdateRestaurantStatusAndPlan,
@@ -114,6 +116,8 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
   const [pricingForm, setPricingForm] = useState<PlatformPlanConfig>(platformConfig);
   const [health, setHealth] = useState<HealthResponse | null>(null);
   const [ticketReplies, setTicketReplies] = useState<Record<string, string>>({});
+  const [deleteTarget, setDeleteTarget] = useState<{ mode: 'single'; restaurant: Restaurant } | { mode: 'all' } | null>(null);
+  const [deleting, setDeleting] = useState(false);
 
   const showToast = (msg: string) => {
     setToast(msg);
@@ -308,19 +312,43 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
     showToast(successMsg);
   };
 
-  const cardSurface = dark ? 'bg-zinc-900 border-zinc-800' : 'bg-white border-zinc-200';
-  const mutedText = dark ? 'text-zinc-400' : 'text-zinc-600';
+  const handleConfirmDelete = async () => {
+    if (!deleteTarget || deleting) return;
+    setDeleting(true);
+    try {
+      if (deleteTarget.mode === 'single') {
+        const targetId = deleteTarget.restaurant.id;
+        await adminDeleteRestaurantCascade(targetId);
+        setRestaurants((prev) => prev.filter((r) => r.id !== targetId));
+        setPublicProfiles((prev) => prev.filter((p) => p.restaurantId !== targetId));
+        showToast(`${deleteTarget.restaurant.name} deleted permanently.`);
+      } else {
+        for (const rest of restaurants) {
+          await adminDeleteRestaurantCascade(rest.id);
+        }
+        setRestaurants([]);
+        setPublicProfiles([]);
+        showToast('All test restaurants wiped clean for launch.');
+      }
+      setDeleteTarget(null);
+    } finally {
+      setDeleting(false);
+    }
+  };
+
+  const cardSurface = dark ? 'bg-[#1D1D20] border-[#2C2C32]' : 'bg-[#FFFDF9] border-[#E7E2D8]';
+  const mutedText = dark ? 'text-stone-400' : 'text-stone-600';
   const inputSurface = dark
-    ? 'bg-zinc-800 border-zinc-700 text-zinc-100'
-    : 'bg-white border-zinc-200 text-[#18181B]';
-  const borderSub = dark ? 'border-zinc-800' : 'border-zinc-200';
-  const divideSub = dark ? 'divide-zinc-800' : 'divide-zinc-100';
+    ? 'bg-[#26262B] border-[#35353D] text-stone-100'
+    : 'bg-white border-[#E2DCD0] text-[#1C1917]';
+  const borderSub = dark ? 'border-[#2C2C32]' : 'border-[#E7E2D8]';
+  const divideSub = dark ? 'divide-[#2C2C32]' : 'divide-[#EFECE4]';
   const accentText = dark ? 'text-amber-400' : 'text-[#B45309]';
 
   return (
     <div
       className={`min-h-screen w-full max-w-full overflow-x-clip transition-colors ${
-        dark ? 'bg-zinc-950 text-zinc-100' : 'bg-[#FAFAFA] text-[#18181B]'
+        dark ? 'bg-[#141416] text-stone-100' : 'bg-[#FAF8F5] text-[#1C1917]'
       }`}
     >
       <header className={`h-16 border-b px-4 sm:px-6 flex items-center justify-between gap-3 ${cardSurface}`}>
@@ -447,19 +475,35 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
                   className={`w-full pl-10 pr-4 py-2 rounded-xl border text-sm ${inputSurface}`}
                 />
               </div>
-              <button
-                type="button"
-                onClick={loadRestaurants}
-                className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border text-xs font-semibold cursor-pointer ${borderSub}`}
-              >
-                <RefreshCw className="w-3.5 h-3.5" />
-                Refresh
-              </button>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={loadRestaurants}
+                  className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border text-xs font-semibold cursor-pointer ${borderSub}`}
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  Refresh
+                </button>
+                {restaurants.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setDeleteTarget({ mode: 'all' })}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-red-300 text-red-600 hover:bg-red-50 text-xs font-semibold cursor-pointer"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    Reset All
+                  </button>
+                )}
+              </div>
             </div>
 
             {loading ? (
               <div className={`border rounded-xl p-10 text-center text-sm ${cardSurface} ${mutedText}`}>
                 Loading registered outlets...
+              </div>
+            ) : filteredRestaurants.length === 0 ? (
+              <div className={`border rounded-xl p-10 text-center text-sm ${cardSurface} ${mutedText}`}>
+                Clean launch state — 0 registered outlets in Firestore.
               </div>
             ) : (
               <div className={`border rounded-xl divide-y ${cardSurface} ${divideSub}`}>
@@ -486,7 +530,7 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
                       </div>
                     </div>
 
-                    <div className="flex items-center gap-2 shrink-0">
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
                       <button
                         type="button"
                         onClick={() => openManageModal(rest)}
@@ -499,11 +543,20 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
                         onClick={() => handleQuickToggleActive(rest)}
                         className={`px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${
                           rest.isActive
-                            ? 'border border-red-200 text-red-600'
-                            : 'bg-[#FACC15] hover:bg-[#EAB308] text-[#18181B]'
+                            ? 'border border-amber-300 text-[#B45309]'
+                            : 'bg-[#FACC15] hover:bg-[#EAB308] text-[#1C1917]'
                         }`}
                       >
                         {rest.isActive ? 'Suspend' : 'Activate'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setDeleteTarget({ mode: 'single', restaurant: rest })}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-red-200 text-red-600 hover:bg-red-50 text-xs font-semibold cursor-pointer"
+                        aria-label={`Delete ${rest.name}`}
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        Delete
                       </button>
                     </div>
                   </div>
@@ -1228,6 +1281,45 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
                 className="px-4 py-2 rounded-lg bg-[#FACC15] hover:bg-[#EAB308] text-[#18181B] text-xs font-semibold cursor-pointer"
               >
                 Save Plan &amp; Status
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+      {/* Delete / Launch Wipe Confirmation Modal */}
+      {deleteTarget && (
+        <div className="fixed inset-0 z-50 bg-stone-950/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className={`border rounded-2xl max-w-md w-full p-6 space-y-4 ${cardSurface}`}>
+            <h3 className="font-display text-lg font-bold text-red-600">
+              {deleteTarget.mode === 'all'
+                ? `Wipe All ${restaurants.length} Outlets?`
+                : `Delete ${deleteTarget.restaurant.name}?`}
+            </h3>
+            <p className={`text-xs leading-relaxed ${mutedText}`}>
+              {deleteTarget.mode === 'all'
+                ? 'This removes every restaurant, menu, table, order history, and public discovery profile in Firestore so you can start with a clean launch directory. This action cannot be undone.'
+                : 'This permanently removes the outlet, menu items, table QRs, orders, and public discovery page. This action cannot be undone.'}
+            </p>
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                disabled={deleting}
+                onClick={() => setDeleteTarget(null)}
+                className={`px-4 py-2 rounded-lg border text-xs font-semibold cursor-pointer ${borderSub}`}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={deleting}
+                onClick={handleConfirmDelete}
+                className="px-4 py-2 rounded-lg bg-red-600 hover:bg-red-700 disabled:opacity-60 text-white text-xs font-semibold cursor-pointer"
+              >
+                {deleting
+                  ? 'Deleting...'
+                  : deleteTarget.mode === 'all'
+                  ? 'Wipe All Outlets'
+                  : 'Confirm Delete'}
               </button>
             </div>
           </div>

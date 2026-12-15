@@ -390,6 +390,10 @@
           "minLength": 2,
           "maxLength": 24
         },
+        "orderType": {
+          "type": "string",
+          "enum": ["dine_in", "pickup"]
+        },
         "tableId": {
           "type": "string",
           "minLength": 1,
@@ -411,6 +415,21 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 60
+        },
+        "customerPhone": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 20
+        },
+        "pickupSlotLabel": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 40
+        },
+        "pickupReadyAtIso": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 40
         },
         "items": {
           "type": "array"
@@ -445,7 +464,17 @@
         },
         "paymentMethod": {
           "type": "string",
-          "enum": ["pay_at_counter", "upi_counter"]
+          "enum": ["pay_at_counter", "upi_counter", "razorpay_online"]
+        },
+        "razorpayOrderId": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 64
+        },
+        "razorpayPaymentId": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 64
         },
         "priceDigest": {
           "type": "string",

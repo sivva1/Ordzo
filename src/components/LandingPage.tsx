@@ -151,8 +151,8 @@ const PLAN_INCLUDED = [
 
 const DEMO_BILL_SETTINGS: RestaurantSettings = {
   ownerId: 'demo_owner',
-  ownerEmail: 'hello@ordzo.in',
-  phone: '+91 98450 50120',
+  ownerEmail: 'vrindart7@gmail.com',
+  phone: '+91 92587 46396',
   address: '14th Main Road, Jayanagar, Bengaluru 560011',
   upiId: 'kaverikitchen@okicici',
   gstRate: 5,
@@ -1180,28 +1180,28 @@ export const LandingPage: React.FC<LandingPageProps> = ({
       </section>
 
       {/* Contact Section */}
-      <section id="contact" className="py-16 lg:py-20 bg-white border-b border-zinc-200">
+      <section id="contact" className="py-16 lg:py-20 bg-[#FFFDF9] border-b border-[#E7E2D8]">
         <div className="max-w-5xl mx-auto px-4 sm:px-6">
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-10 items-start">
             <div className="lg:col-span-5 min-w-0">
               <p className="text-sm font-semibold text-[#B45309] mb-2">Onboarding Help</p>
-              <h2 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-[#18181B] mb-3">
+              <h2 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-[#1C1917] mb-3">
                 Need help uploading your menu or setting up table QRs?
               </h2>
-              <p className="text-sm text-zinc-600 leading-relaxed mb-6">
+              <p className="text-sm text-stone-600 leading-relaxed mb-6">
                 Leave your details and our support team will help configure your digital menu and
                 printable table QR standees within 24 hours.
               </p>
-              <div className="space-y-2.5 text-sm text-zinc-700">
-                <div>WhatsApp Support: +91 98450 50120</div>
-                <div>Email: hello@ordzo.in</div>
+              <div className="space-y-2.5 text-sm text-stone-700">
+                <div>WhatsApp Support: +91 92587 46396</div>
+                <div>Email: vrindart7@gmail.com</div>
                 <div>Support Hours: 9:00 AM – 10:00 PM IST</div>
               </div>
             </div>
 
             <form
               onSubmit={handleContactSubmit}
-              className="lg:col-span-7 min-w-0 w-full bg-[#FAFAFA] border border-zinc-200 rounded-2xl p-5 sm:p-8 space-y-4"
+              className="lg:col-span-7 min-w-0 w-full bg-[#FAF8F5] border border-[#E7E2D8] rounded-2xl p-5 sm:p-8 space-y-4"
             >
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
@@ -1293,58 +1293,58 @@ export const LandingPage: React.FC<LandingPageProps> = ({
       </section>
 
       {/* Quiet Footer */}
-      <footer className="py-12 bg-[#FAFAFA]">
+      <footer className="py-12 bg-[#FAF8F5]">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 flex flex-col md:flex-row items-start md:items-center justify-between gap-8">
           <div>
-            <div className="font-display text-lg font-extrabold text-[#18181B]">Ordzo</div>
-            <p className="text-xs text-zinc-500 mt-1">
+            <div className="font-display text-lg font-extrabold text-[#1C1917]">Ordzo</div>
+            <p className="text-xs text-stone-500 mt-1">
               Scan. Customize. Order. Print GST Bills. · ₹1/day for Indian dining spaces.
             </p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-x-6 gap-y-2 text-xs font-medium text-zinc-600">
+          <div className="flex flex-wrap items-center gap-x-6 gap-y-2 text-xs font-medium text-stone-600">
             <button
               type="button"
               onClick={onOpenExplore}
-              className="text-[#B45309] font-semibold hover:text-[#18181B] cursor-pointer"
+              className="text-[#B45309] font-semibold hover:text-[#1C1917] cursor-pointer"
             >
               Explore Restaurants
             </button>
             <button
               type="button"
               onClick={() => setInfoModal('about')}
-              className="hover:text-[#18181B] cursor-pointer"
+              className="hover:text-[#1C1917] cursor-pointer"
             >
               About Ordzo
             </button>
-            <a href="#capabilities" className="hover:text-[#18181B]">
+            <a href="#capabilities" className="hover:text-[#1C1917]">
               Capabilities
             </a>
-            <a href="#pricing" className="hover:text-[#18181B]">
+            <a href="#pricing" className="hover:text-[#1C1917]">
               Pricing
             </a>
-            <a href="#contact" className="hover:text-[#18181B]">
+            <a href="#contact" className="hover:text-[#1C1917]">
               Contact
             </a>
             <button
               type="button"
               onClick={() => setInfoModal('privacy')}
-              className="hover:text-[#18181B] cursor-pointer"
+              className="hover:text-[#1C1917] cursor-pointer"
             >
               Privacy Policy
             </button>
             <button
               type="button"
               onClick={() => setInfoModal('terms')}
-              className="hover:text-[#18181B] cursor-pointer"
+              className="hover:text-[#1C1917] cursor-pointer"
             >
               Terms &amp; Conditions
             </button>
             <a
-              href="https://wa.me/919845050120"
+              href="https://wa.me/919258746396"
               target="_blank"
               rel="noreferrer"
-              className="text-[#B45309] hover:text-[#18181B]"
+              className="text-[#B45309] hover:text-[#1C1917]"
             >
               WhatsApp Support
             </a>

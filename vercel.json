@@ -4,7 +4,7 @@
   "outputDirectory": "dist",
   "functions": {
     "api/index.ts": {
-      "includeFiles": "firebase-applet-config.json"
+      "includeFiles": "{firebase-applet-config.json,dist/index.html}"
     }
   },
   "rewrites": [
@@ -18,6 +18,14 @@
     },
     {
       "source": "/sitemap.xml",
+      "destination": "/api/index"
+    },
+    {
+      "source": "/restaurant/(.*)",
+      "destination": "/api/index"
+    },
+    {
+      "source": "/explore",
       "destination": "/api/index"
     },
     {

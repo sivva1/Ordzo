@@ -19,6 +19,7 @@ import { replyToReview, slugify, upsertOwnerPublicProfile } from '../lib/firesto
 import {
   calculateProfileCompletion,
   DEFAULT_OPENING_HOURS,
+  parseCoordinatesFromMapsUrl,
   RESTAURANT_CATEGORY_TAGS,
   STANDARD_FACILITIES,
 } from '../lib/openingHours';
@@ -192,12 +193,12 @@ export const OwnerPublicProfileTab: React.FC<OwnerPublicProfileTabProps> = ({
     ]
   );
 
-  const cardSurface = dark ? 'bg-zinc-900 border-zinc-800' : 'bg-white border-zinc-200';
-  const mutedText = dark ? 'text-zinc-400' : 'text-zinc-600';
+  const cardSurface = dark ? 'bg-[#1D1D20] border-[#2C2C32]' : 'bg-[#FFFDF9] border-[#E7E2D8]';
+  const mutedText = dark ? 'text-stone-400' : 'text-stone-600';
   const inputSurface = dark
-    ? 'bg-zinc-800 border-zinc-700 text-zinc-100 placeholder:text-zinc-500'
-    : 'bg-white border-zinc-200 text-[#18181B]';
-  const borderSub = dark ? 'border-zinc-800' : 'border-zinc-200';
+    ? 'bg-[#26262B] border-[#35353D] text-stone-100 placeholder:text-stone-500'
+    : 'bg-white border-[#E2DCD0] text-[#1C1917]';
+  const borderSub = dark ? 'border-[#2C2C32]' : 'border-[#E7E2D8]';
   const accentText = dark ? 'text-amber-400' : 'text-[#B45309]';
 
   const handleUploadImage = async (
@@ -703,7 +704,15 @@ export const OwnerPublicProfileTab: React.FC<OwnerPublicProfileTabProps> = ({
               <input
                 type="url"
                 value={mapsUrl}
-                onChange={(e) => setMapsUrl(e.target.value)}
+                onChange={(e) => {
+                  const nextUrl = e.target.value;
+                  setMapsUrl(nextUrl);
+                  const extracted = parseCoordinatesFromMapsUrl(nextUrl);
+                  if (extracted) {
+                    setLatitude(String(extracted.lat));
+                    setLongitude(String(extracted.lng));
+                  }
+                }}
                 placeholder="https://maps.google.com/..."
                 className={`w-full px-3 py-2 rounded-lg border text-xs font-mono ${inputSurface}`}
               />

@@ -1,9 +1,10 @@
 import dotenv from 'dotenv';
 import express from 'express';
+import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { createServer as createViteServer } from 'vite';
-import { createApiApp } from './src/server/createApp.js';
+import { createApiApp, injectSeoMetaIntoHtml } from './src/server/createApp.js';
 
 dotenv.config();
 
@@ -19,6 +20,24 @@ async function startServer() {
       server: { middlewareMode: true },
       appType: 'spa',
     });
+
+    app.get(['/restaurant/:slug', '/explore'], async (req, res, next) => {
+      if (!(req.headers.accept || '').includes('text/html')) {
+        next();
+        return;
+      }
+      try {
+        const template = fs.readFileSync(path.resolve(__dirname, 'index.html'), 'utf-8');
+        const transformed = await vite.transformIndexHtml(req.originalUrl, template);
+        const proto = (req.get('x-forwarded-proto') || req.protocol || 'http').split(',')[0].trim();
+        const host = req.get('host') || `localhost:${PORT}`;
+        const html = await injectSeoMetaIntoHtml(transformed, req.path, `${proto}://${host}`);
+        res.status(200).set({ 'Content-Type': 'text/html' }).send(html);
+      } catch (e) {
+        next(e);
+      }
+    });
+
     app.use(vite.middlewares);
   } else {
     const distDir = path.resolve(__dirname, 'dist');

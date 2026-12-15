@@ -51,7 +51,7 @@ export const SplitBillModal: React.FC<SplitBillModalProps> = ({
   });
 
   const [paymentMethod, setPaymentMethod] = useState<'pay_at_counter' | 'upi_counter'>(
-    order.paymentMethod || 'pay_at_counter'
+    order.paymentMethod === 'upi_counter' ? 'upi_counter' : 'pay_at_counter'
   );
   const [submittingPay, setSubmittingPay] = useState(false);
   const [payNotice, setPayNotice] = useState<string | null>(null);
@@ -354,7 +354,9 @@ export const SplitBillModal: React.FC<SplitBillModalProps> = ({
               </span>
               <span className="font-mono text-[11px] font-semibold px-2 py-0.5 rounded bg-amber-100 text-amber-800">
                 {order.paymentStatus === 'paid_verified'
-                  ? 'Paid · Counter Verified'
+                  ? order.paymentMethod === 'razorpay_online'
+                    ? 'Paid Online · Razorpay'
+                    : 'Paid · Counter Verified'
                   : order.paymentStatus === 'counter_requested'
                   ? 'Counter Requested'
                   : 'Pay at Counter'}

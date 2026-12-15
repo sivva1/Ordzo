@@ -303,3 +303,214 @@ export async function adminActivateSubscriptionInFirestore(params: {
     return { activatedDirectly: false, expiresAtIso: baseFallbackExpiry };
   }
 }
+
+export async function adminCreatePickupOrderInFirestore(params: {
+  cfg: FirebaseAppletConfig;
+  order: {
+    orderId: string;
+    restaurantId: string;
+    orderNumber: string;
+    customerName: string;
+    customerPhone: string;
+    pickupSlotLabel: string;
+    pickupReadyAtIso: string;
+    items: Array<{
+      menuItemId: string;
+      name: string;
+      unitPrice: number;
+      quantity: number;
+      lineTotal: number;
+      addedBy: string;
+      notes: string;
+    }>;
+    subtotal: number;
+    discountAmount: number;
+    tax: number;
+    total: number;
+    estimatedPrepMinutes: number;
+    specialInstructions: string;
+    razorpayOrderId: string;
+    razorpayPaymentId: string;
+    priceDigest: string;
+  };
+}): Promise<{ createdDirectly: boolean }> {
+  const accessToken = await getServiceAccountAccessToken();
+  if (!accessToken) {
+    return { createdDirectly: false };
+  }
+
+  try {
+    const o = params.order;
+    const nowIso = new Date().toISOString();
+    const docPrefix = `projects/${params.cfg.projectId}/databases/${params.cfg.firestoreDatabaseId}/documents`;
+    const commitUrl = `https://firestore.googleapis.com/v1/${docPrefix}:commit`;
+
+    const itemValues: FirestoreValue[] = o.items.map((it) => ({
+      mapValue: {
+        fields: {
+          menuItemId: { stringValue: it.menuItemId },
+          name: { stringValue: it.name },
+          unitPrice: { doubleValue: it.unitPrice },
+          quantity: { integerValue: String(Math.round(it.quantity)) },
+          lineTotal: { doubleValue: it.lineTotal },
+          addedBy: { stringValue: it.addedBy || 'Pickup Guest' },
+          notes: { stringValue: it.notes || '' },
+        },
+      },
+    }));
+
+    const commitRes = await fetch(commitUrl, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${accessToken}`,
+      },
+      body: JSON.stringify({
+        writes: [
+          {
+            update: {
+              name: `${docPrefix}/restaurants/${o.restaurantId}/orders/${o.orderId}`,
+              fields: {
+                restaurantId: { stringValue: o.restaurantId },
+                orderNumber: { stringValue: o.orderNumber },
+                orderType: { stringValue: 'pickup' },
+                tableId: { stringValue: 'pickup' },
+                tableNumber: { stringValue: 'Pickup' },
+                tableToken: { stringValue: 'pickup_prepaid' },
+                customerName: { stringValue: o.customerName },
+                customerPhone: { stringValue: o.customerPhone },
+                pickupSlotLabel: { stringValue: o.pickupSlotLabel },
+                pickupReadyAtIso: { stringValue: o.pickupReadyAtIso },
+                items: { arrayValue: { values: itemValues } },
+                subtotal: { doubleValue: o.subtotal },
+                discountAmount: { doubleValue: o.discountAmount },
+                tax: { doubleValue: o.tax },
+                total: { doubleValue: o.total },
+                estimatedPrepMinutes: { integerValue: String(Math.round(o.estimatedPrepMinutes)) },
+                specialInstructions: { stringValue: o.specialInstructions },
+                status: { stringValue: 'new' },
+                paymentStatus: { stringValue: 'paid_verified' },
+                paymentMethod: { stringValue: 'razorpay_online' },
+                razorpayOrderId: { stringValue: o.razorpayOrderId },
+                razorpayPaymentId: { stringValue: o.razorpayPaymentId },
+                priceDigest: { stringValue: o.priceDigest },
+                createdAt: { timestampValue: nowIso },
+                updatedAt: { timestampValue: nowIso },
+              },
+            },
+          },
+        ],
+      }),
+    });
+
+    return { createdDirectly: commitRes.ok };
+  } catch {
+    return { createdDirectly: false };
+  }
+}
+
+export interface SeoPublicProfileSummary {
+  slug: string;
+  name: string;
+  tagline: string;
+  description: string;
+  city: string;
+  locality: string;
+  address: string;
+  contactPhone: string;
+  coverImageUrl: string;
+  categoryTag: string;
+  priceRange: string;
+  ratingAvg: number;
+  reviewCount: number;
+  cuisines: string[];
+  latitude: number | null;
+  longitude: number | null;
+}
+
+export async function queryApprovedPublicProfileBySlug(
+  cfg: FirebaseAppletConfig,
+  slug: string
+): Promise<SeoPublicProfileSummary | null> {
+  if (!slug || !/^[a-z0-9-]{2,100}$/i.test(slug)) return null;
+  try {
+    const queryUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(cfg.projectId)}/databases/${encodeURIComponent(cfg.firestoreDatabaseId)}/documents:runQuery?key=${encodeURIComponent(cfg.apiKey)}`;
+    const qRes = await fetch(queryUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        structuredQuery: {
+          from: [{ collectionId: 'publicProfiles' }],
+          where: {
+            compositeFilter: {
+              op: 'AND',
+              filters: [
+                {
+                  fieldFilter: {
+                    field: { fieldPath: 'slug' },
+                    op: 'EQUAL',
+                    value: { stringValue: slug.toLowerCase() },
+                  },
+                },
+                {
+                  fieldFilter: {
+                    field: { fieldPath: 'published' },
+                    op: 'EQUAL',
+                    value: { booleanValue: true },
+                  },
+                },
+                {
+                  fieldFilter: {
+                    field: { fieldPath: 'moderationStatus' },
+                    op: 'EQUAL',
+                    value: { stringValue: 'approved' },
+                  },
+                },
+              ],
+            },
+          },
+          limit: 1,
+        },
+      }),
+    });
+    if (!qRes.ok) return null;
+    const rows = (await qRes.json()) as Array<{
+      document?: { fields?: Record<string, FirestoreValue> };
+    }>;
+    const fields = rows.find((r) => r.document?.fields)?.document?.fields;
+    if (!fields) return null;
+
+    const cuisinesRaw = fields.cuisines;
+    const cuisines =
+      cuisinesRaw && 'arrayValue' in cuisinesRaw && cuisinesRaw.arrayValue.values
+        ? cuisinesRaw.arrayValue.values
+            .map((v) => ('stringValue' in v ? v.stringValue : ''))
+            .filter(Boolean)
+        : [];
+
+    const latRaw = extractFirestoreField(fields, 'latitude');
+    const lngRaw = extractFirestoreField(fields, 'longitude');
+
+    return {
+      slug: String(extractFirestoreField(fields, 'slug') || slug),
+      name: String(extractFirestoreField(fields, 'name') || ''),
+      tagline: String(extractFirestoreField(fields, 'tagline') || ''),
+      description: String(extractFirestoreField(fields, 'description') || ''),
+      city: String(extractFirestoreField(fields, 'city') || ''),
+      locality: String(extractFirestoreField(fields, 'locality') || ''),
+      address: String(extractFirestoreField(fields, 'address') || ''),
+      contactPhone: String(extractFirestoreField(fields, 'contactPhone') || ''),
+      coverImageUrl: String(extractFirestoreField(fields, 'coverImageUrl') || ''),
+      categoryTag: String(extractFirestoreField(fields, 'categoryTag') || 'Restaurant'),
+      priceRange: String(extractFirestoreField(fields, 'priceRange') || '₹₹'),
+      ratingAvg: Number(extractFirestoreField(fields, 'ratingAvg') || 0),
+      reviewCount: Number(extractFirestoreField(fields, 'reviewCount') || 0),
+      cuisines,
+      latitude: typeof latRaw === 'number' && Number.isFinite(latRaw) ? latRaw : null,
+      longitude: typeof lngRaw === 'number' && Number.isFinite(lngRaw) ? lngRaw : null,
+    };
+  } catch {
+    return null;
+  }
+}
+

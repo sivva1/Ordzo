@@ -1,11 +1,15 @@
 import crypto from 'crypto';
 import express, { Express, Request } from 'express';
+import fs from 'fs';
+import path from 'path';
 import {
   adminActivateSubscriptionInFirestore,
+  adminCreatePickupOrderInFirestore,
   extractFirestoreField,
   fetchFirestoreDoc,
   FirestoreValue,
   loadFirebaseConfig,
+  queryApprovedPublicProfileBySlug,
   verifyFirebaseIdToken,
 } from './firebaseServer.js';
 
@@ -82,6 +86,125 @@ function escapeXml(str: string): string {
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;')
     .replace(/'/g, '&apos;');
+}
+
+function escapeHtmlAttr(str: string): string {
+  return str
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function safeJsonLdStringify(obj: unknown): string {
+  return JSON.stringify(obj)
+    .replace(/</g, '\\u003c')
+    .replace(/>/g, '\\u003e')
+    .replace(/&/g, '\\u0026');
+}
+
+export async function injectSeoMetaIntoHtml(
+  rawHtml: string,
+  reqPath: string,
+  baseUrl: string
+): Promise<string> {
+  const cleanPath = (reqPath || '/').split('?')[0].split('#')[0];
+  let title = '';
+  let description = '';
+  let canonicalUrl = '';
+  let ogImage = '';
+  let jsonLdScript = '';
+
+  const restMatch = cleanPath.match(/^\/restaurant\/([a-z0-9-]+)\/?$/i);
+  if (restMatch) {
+    const slug = restMatch[1].toLowerCase();
+    const cfg = loadFirebaseConfig();
+    const profile = cfg ? await queryApprovedPublicProfileBySlug(cfg, slug) : null;
+    if (profile) {
+      const place = profile.locality || profile.city || 'India';
+      title = `${profile.name} (${place}) · Menu, Pickup & Table QR | Ordzo`;
+      description =
+        profile.tagline ||
+        profile.description ||
+        `Browse digital menu, opening hours, directions, and prepaid Pack & Pickup at ${profile.name} in ${place}.`;
+      canonicalUrl = `${baseUrl}/restaurant/${encodeURIComponent(profile.slug)}`;
+      if (profile.coverImageUrl && /^https?:\/\//i.test(profile.coverImageUrl)) {
+        ogImage = profile.coverImageUrl;
+      }
+      const schema: Record<string, unknown> = {
+        '@context': 'https://schema.org',
+        '@type': 'Restaurant',
+        name: profile.name,
+        description,
+        url: canonicalUrl,
+        servesCuisine: profile.cuisines.length > 0 ? profile.cuisines : [profile.categoryTag],
+        priceRange: profile.priceRange,
+        address: {
+          '@type': 'PostalAddress',
+          streetAddress: profile.address || profile.locality,
+          addressLocality: profile.locality || profile.city,
+          addressRegion: profile.city,
+          addressCountry: 'IN',
+        },
+      };
+      if (profile.contactPhone) schema.telephone = profile.contactPhone;
+      if (ogImage) schema.image = ogImage;
+      if (profile.latitude !== null && profile.longitude !== null) {
+        schema.geo = {
+          '@type': 'GeoCoordinates',
+          latitude: profile.latitude,
+          longitude: profile.longitude,
+        };
+      }
+      if (profile.reviewCount > 0 && profile.ratingAvg > 0) {
+        schema.aggregateRating = {
+          '@type': 'AggregateRating',
+          ratingValue: Number(profile.ratingAvg.toFixed(1)),
+          reviewCount: profile.reviewCount,
+        };
+      }
+      jsonLdScript = `<script id="ordzo-jsonld" type="application/ld+json">${safeJsonLdStringify(schema)}</script>`;
+    }
+  } else if (/^\/explore\/?$/i.test(cleanPath)) {
+    title = 'Explore Restaurants, Cafes & Digital Menus Near You | Ordzo';
+    description =
+      'Discover verified local restaurants, cafes, opening hours, customer reviews, and prepaid Pack & Pickup across Indian cities.';
+    canonicalUrl = `${baseUrl}/explore`;
+  }
+
+  if (!title) return rawHtml;
+
+  const safeTitle = escapeHtmlAttr(title);
+  const safeDesc = escapeHtmlAttr(description);
+  const safeCanonical = escapeHtmlAttr(canonicalUrl);
+
+  let html = rawHtml
+    .replace(/<title>[\s\S]*?<\/title>/i, `<title>${safeTitle}</title>`)
+    .replace(
+      /<meta\s+name=["']description["'][^>]*>/i,
+      `<meta name="description" content="${safeDesc}" />`
+    )
+    .replace(
+      /<meta\s+property=["']og:title["'][^>]*>/i,
+      `<meta property="og:title" content="${safeTitle}" />`
+    )
+    .replace(
+      /<meta\s+property=["']og:description["'][^>]*>/i,
+      `<meta property="og:description" content="${safeDesc}" />`
+    );
+
+  const extraTags = [
+    `<link rel="canonical" href="${safeCanonical}" />`,
+    `<meta property="og:url" content="${safeCanonical}" />`,
+    ogImage ? `<meta property="og:image" content="${escapeHtmlAttr(ogImage)}" />` : '',
+    jsonLdScript,
+  ]
+    .filter(Boolean)
+    .join('\n    ');
+
+  html = html.replace('</head>', `    ${extraTags}\n  </head>`);
+  return html;
 }
 
 function resolveSafeBaseUrl(req: Request): string {
@@ -930,6 +1053,543 @@ export function createApiApp(): Express {
     }
   });
 
+  // =========================================================================
+  // PREPAID PACK & PICKUP ORDERS (Mandatory Online Payment Before Kitchen)
+  // =========================================================================
+
+  function getStatelessQuoteKey(keySecret: string): string {
+    return (
+      process.env.ORDER_SIGNING_SECRET?.trim() ||
+      (keySecret
+        ? crypto.createHash('sha256').update(`ordzo_pickup_${keySecret}`).digest('hex')
+        : signingSecret)
+    );
+  }
+
+  function signPickupQuote(payloadObj: Record<string, unknown>, keySecret: string): string {
+    const encoded = Buffer.from(JSON.stringify(payloadObj), 'utf8')
+      .toString('base64')
+      .replace(/\+/g, '-')
+      .replace(/\//g, '_')
+      .replace(/=+$/, '');
+    const sig = crypto
+      .createHmac('sha256', getStatelessQuoteKey(keySecret))
+      .update(encoded)
+      .digest('hex');
+    return `${encoded}.${sig}`;
+  }
+
+  function verifyPickupQuote<T>(token: string, keySecret: string): T | null {
+    const parts = token.split('.');
+    if (parts.length !== 2) return null;
+    const [encoded, sig] = parts;
+    if (!encoded || !/^[a-f0-9]{64}$/i.test(sig)) return null;
+    const expected = crypto
+      .createHmac('sha256', getStatelessQuoteKey(keySecret))
+      .update(encoded)
+      .digest('hex');
+    if (!timingSafeHexEqual(expected, sig.toLowerCase())) return null;
+    try {
+      const b64 = encoded.replace(/-/g, '+').replace(/_/g, '/');
+      const padded = b64 + '='.repeat((4 - (b64.length % 4)) % 4);
+      return JSON.parse(Buffer.from(padded, 'base64').toString('utf8')) as T;
+    } catch {
+      return null;
+    }
+  }
+
+  app.post('/api/orders/pickup/create-payment', async (req, res) => {
+    try {
+      const clientIp = req.ip || 'unknown';
+      const gate = checkRateLimit(`pickup_create:${clientIp}`, 15, 5 * 60_000);
+      if (!gate.allowed) {
+        res.status(429).json({
+          error: `Too many pickup checkout requests. Please wait ${gate.retryAfterSec}s.`,
+        });
+        return;
+      }
+
+      const body = req.body as {
+        restaurantId?: unknown;
+        idempotencyKey?: unknown;
+        customerName?: unknown;
+        customerPhone?: unknown;
+        pickupSlotMinutes?: unknown;
+        specialInstructions?: unknown;
+        applyRepeatDiscount?: unknown;
+        items?: Array<{
+          menuItemId?: unknown;
+          quantity?: unknown;
+          addedBy?: unknown;
+          notes?: unknown;
+        }>;
+      };
+
+      const restaurantId = typeof body.restaurantId === 'string' ? body.restaurantId.trim() : '';
+      const idempotencyKey = typeof body.idempotencyKey === 'string' ? body.idempotencyKey.trim() : '';
+      const customerName =
+        typeof body.customerName === 'string' && stripControlChars(body.customerName, 60)
+          ? stripControlChars(body.customerName, 60)
+          : 'Pickup Guest';
+      const rawPhone = typeof body.customerPhone === 'string' ? body.customerPhone.replace(/\s+/g, '') : '';
+      const customerPhone = stripControlChars(rawPhone, 20);
+      const slotMinutesRaw = typeof body.pickupSlotMinutes === 'number' ? Math.round(body.pickupSlotMinutes) : 25;
+      const pickupSlotMinutes = [15, 25, 40, 60].includes(slotMinutesRaw) ? slotMinutesRaw : 25;
+      const specialInstructions =
+        typeof body.specialInstructions === 'string'
+          ? stripControlChars(body.specialInstructions, 300)
+          : '';
+      const wantsRepeatDiscount = body.applyRepeatDiscount === true;
+
+      if (!VALID_ID_RE.test(restaurantId) || !VALID_ID_RE.test(idempotencyKey)) {
+        res.status(400).json({ error: 'Invalid restaurant or pickup order identifier.' });
+        return;
+      }
+      if (customerPhone.replace(/[^0-9]/g, '').length < 7) {
+        res.status(400).json({ error: 'Please enter a valid phone number for pickup updates.' });
+        return;
+      }
+      if (!Array.isArray(body.items) || body.items.length === 0 || body.items.length > 50) {
+        res.status(400).json({ error: 'Please add at least one dish to pack for pickup.' });
+        return;
+      }
+
+      const isDemo = restaurantId === 'demo_sandbox';
+      const { keyId, keySecret } = getRazorpayCreds();
+      if (!isDemo && (!keyId || !keySecret)) {
+        res.status(503).json({
+          error:
+            'Online payment gateway is not configured yet for live prepaid pickup orders.',
+        });
+        return;
+      }
+
+      let verifiedDiscountPct = 0;
+      let defaultPrepMinutes = 15;
+      let maxItemPrep = 0;
+      let totalQty = 0;
+      const validatedLineItems: Array<{
+        menuItemId: string;
+        name: string;
+        unitPrice: number;
+        quantity: number;
+        lineTotal: number;
+        addedBy: string;
+        notes: string;
+      }> = [];
+
+      if (isDemo) {
+        if (wantsRepeatDiscount) verifiedDiscountPct = 10;
+        for (const item of body.items) {
+          const menuItemId = typeof item.menuItemId === 'string' ? item.menuItemId.trim() : '';
+          const quantity = typeof item.quantity === 'number' ? Math.floor(item.quantity) : 0;
+          if (!VALID_ID_RE.test(menuItemId) || quantity < 1 || quantity > 50) {
+            res.status(400).json({ error: 'Invalid menu item or quantity.' });
+            return;
+          }
+          const catalogItem = DEMO_CANONICAL_MENU[menuItemId];
+          if (!catalogItem) {
+            res.status(404).json({ error: `Menu item "${menuItemId}" not found.` });
+            return;
+          }
+          if (!catalogItem.isAvailable) {
+            res.status(409).json({ error: `"${catalogItem.name}" is currently sold out.` });
+            return;
+          }
+          const lineTotal = Number((catalogItem.price * quantity).toFixed(2));
+          maxItemPrep = Math.max(maxItemPrep, catalogItem.prepTimeMinutes);
+          totalQty += quantity;
+          validatedLineItems.push({
+            menuItemId,
+            name: catalogItem.name,
+            unitPrice: catalogItem.price,
+            quantity,
+            lineTotal,
+            addedBy: customerName.slice(0, 40),
+            notes: typeof item.notes === 'string' ? stripControlChars(item.notes, 160) : '',
+          });
+        }
+      } else {
+        const cfg = loadFirebaseConfig();
+        if (!cfg) {
+          res.status(503).json({ error: 'Database configuration unavailable.' });
+          return;
+        }
+        const restaurantFields = await fetchFirestoreDoc(cfg, `restaurants/${restaurantId}`);
+        if (!restaurantFields || extractFirestoreField(restaurantFields, 'isActive') !== true) {
+          res.status(403).json({ error: 'This restaurant is currently not accepting online pickup orders.' });
+          return;
+        }
+        const restDefaultPrep = extractFirestoreField(restaurantFields, 'defaultPrepMinutes');
+        if (typeof restDefaultPrep === 'number' && restDefaultPrep >= 1) {
+          defaultPrepMinutes = restDefaultPrep;
+        }
+        const loyaltyEnabled = extractFirestoreField(restaurantFields, 'loyaltyEnabled') === true;
+        const repeatDiscountPct = extractFirestoreField(restaurantFields, 'loyaltyRepeatDiscountPct');
+        if (
+          wantsRepeatDiscount &&
+          loyaltyEnabled &&
+          typeof repeatDiscountPct === 'number' &&
+          repeatDiscountPct > 0 &&
+          repeatDiscountPct <= 50
+        ) {
+          verifiedDiscountPct = repeatDiscountPct;
+        }
+
+        const uniqueItemIds = Array.from(
+          new Set(
+            body.items
+              .map((i) => (typeof i.menuItemId === 'string' ? i.menuItemId.trim() : ''))
+              .filter((id) => VALID_ID_RE.test(id))
+          )
+        );
+        const menuRecords = new Map<
+          string,
+          { name: string; price: number; isAvailable: boolean; prepTimeMinutes: number }
+        >();
+        await Promise.all(
+          uniqueItemIds.map(async (itemId) => {
+            const fields = await fetchFirestoreDoc(cfg, `restaurants/${restaurantId}/menuItems/${itemId}`);
+            if (fields) {
+              const name = extractFirestoreField(fields, 'name');
+              const price = extractFirestoreField(fields, 'price');
+              const isAvailable = extractFirestoreField(fields, 'isAvailable');
+              const prep = extractFirestoreField(fields, 'prepTimeMinutes');
+              if (typeof name === 'string' && typeof price === 'number' && typeof isAvailable === 'boolean') {
+                menuRecords.set(itemId, {
+                  name,
+                  price,
+                  isAvailable,
+                  prepTimeMinutes: typeof prep === 'number' && prep > 0 ? prep : defaultPrepMinutes,
+                });
+              }
+            }
+          })
+        );
+
+        for (const item of body.items) {
+          const menuItemId = typeof item.menuItemId === 'string' ? item.menuItemId.trim() : '';
+          const quantity = typeof item.quantity === 'number' ? Math.floor(item.quantity) : 0;
+          if (!VALID_ID_RE.test(menuItemId) || quantity < 1 || quantity > 50) {
+            res.status(400).json({ error: 'Invalid menu item or quantity.' });
+            return;
+          }
+          const record = menuRecords.get(menuItemId);
+          if (!record) {
+            res.status(404).json({ error: 'One or more dishes are no longer available.' });
+            return;
+          }
+          if (!record.isAvailable) {
+            res.status(409).json({ error: `"${record.name}" was just marked sold out.` });
+            return;
+          }
+          const lineTotal = Number((record.price * quantity).toFixed(2));
+          maxItemPrep = Math.max(maxItemPrep, record.prepTimeMinutes);
+          totalQty += quantity;
+          validatedLineItems.push({
+            menuItemId,
+            name: record.name,
+            unitPrice: record.price,
+            quantity,
+            lineTotal,
+            addedBy: customerName.slice(0, 40),
+            notes: typeof item.notes === 'string' ? stripControlChars(item.notes, 160) : '',
+          });
+        }
+      }
+
+      const subtotal = Number(
+        validatedLineItems.reduce((acc, item) => acc + item.lineTotal, 0).toFixed(2)
+      );
+      const discountAmount =
+        verifiedDiscountPct > 0 ? Math.round((subtotal * verifiedDiscountPct) / 100) : 0;
+      const discountedSubtotal = Math.max(0, subtotal - discountAmount);
+      const tax = Math.round(discountedSubtotal * 0.05);
+      const total = Number((discountedSubtotal + tax).toFixed(2));
+      const amountPaise = Math.round(total * 100);
+      if (amountPaise < 100) {
+        res.status(400).json({ error: 'Minimum pickup order value is ₹1.' });
+        return;
+      }
+
+      const estimatedPrepMinutes = Math.min(
+        90,
+        Math.max(defaultPrepMinutes, maxItemPrep) + Math.min(8, Math.max(0, totalQty - 1))
+      );
+      const effectiveMins = Math.max(pickupSlotMinutes, estimatedPrepMinutes);
+      const readyDate = new Date(Date.now() + effectiveMins * 60_000);
+      const readyTimeText = readyDate.toLocaleTimeString('en-IN', {
+        hour: '2-digit',
+        minute: '2-digit',
+        timeZone: 'Asia/Kolkata',
+      });
+      const pickupSlotLabel = `In ${pickupSlotMinutes} mins (~${readyTimeText})`;
+      const pickupReadyAtIso = readyDate.toISOString();
+      const orderNumber = `PKP-${Math.floor(1000 + (crypto.randomBytes(2).readUInt16BE(0) % 9000))}`;
+
+      const quotePayload = {
+        orderId: idempotencyKey,
+        restaurantId,
+        orderNumber,
+        customerName,
+        customerPhone,
+        pickupSlotLabel,
+        pickupReadyAtIso,
+        items: validatedLineItems,
+        subtotal,
+        discountAmount,
+        tax,
+        total,
+        amountPaise,
+        estimatedPrepMinutes,
+        specialInstructions,
+        exp: Date.now() + 45 * 60_000,
+      };
+      const quoteToken = signPickupQuote(quotePayload, isDemo ? '' : keySecret);
+
+      if (isDemo) {
+        res.json({
+          demoMode: true,
+          orderId: `rzp_demo_${Date.now().toString(36)}`,
+          amountPaise,
+          amountInr: total,
+          currency: 'INR',
+          keyId: '',
+          quoteToken,
+          pickupSlotLabel,
+          pickupReadyAtIso,
+        });
+        return;
+      }
+
+      const receipt = `pkp_${restaurantId.slice(0, 14)}_${Date.now().toString(36)}`.slice(0, 40);
+      const basicAuth = Buffer.from(`${keyId}:${keySecret}`).toString('base64');
+      const rzpRes = await fetch('https://api.razorpay.com/v1/orders', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Basic ${basicAuth}`,
+        },
+        body: JSON.stringify({
+          amount: amountPaise,
+          currency: 'INR',
+          receipt,
+          notes: {
+            restaurantId,
+            orderType: 'pickup',
+            idempotencyKey,
+            pickupSlotMinutes: String(pickupSlotMinutes),
+          },
+        }),
+      });
+
+      const rzpOrder = (await rzpRes.json()) as {
+        id?: string;
+        amount?: number;
+        currency?: string;
+        error?: { description?: string };
+      };
+
+      if (!rzpRes.ok || !rzpOrder.id) {
+        res.status(502).json({
+          error: rzpOrder.error?.description || 'Unable to start Razorpay pickup payment.',
+        });
+        return;
+      }
+
+      res.json({
+        demoMode: false,
+        orderId: rzpOrder.id,
+        amountPaise: rzpOrder.amount || amountPaise,
+        amountInr: total,
+        currency: rzpOrder.currency || 'INR',
+        keyId,
+        quoteToken,
+        pickupSlotLabel,
+        pickupReadyAtIso,
+      });
+    } catch {
+      res.status(500).json({ error: 'Unable to prepare online pickup payment right now.' });
+    }
+  });
+
+  app.post('/api/orders/pickup/verify-payment', async (req, res) => {
+    try {
+      const clientIp = req.ip || 'unknown';
+      const gate = checkRateLimit(`pickup_verify:${clientIp}`, 20, 5 * 60_000);
+      if (!gate.allowed) {
+        res.status(429).json({ error: 'Too many verification attempts. Please wait a moment.' });
+        return;
+      }
+
+      const body = req.body as {
+        restaurantId?: unknown;
+        quoteToken?: unknown;
+        isDemoMode?: unknown;
+        razorpay_order_id?: unknown;
+        razorpay_payment_id?: unknown;
+        razorpay_signature?: unknown;
+      };
+
+      const restaurantId = typeof body.restaurantId === 'string' ? body.restaurantId.trim() : '';
+      const quoteToken = typeof body.quoteToken === 'string' ? body.quoteToken.trim() : '';
+      const rzpOrderId = typeof body.razorpay_order_id === 'string' ? body.razorpay_order_id.trim() : '';
+      const rzpPaymentId = typeof body.razorpay_payment_id === 'string' ? body.razorpay_payment_id.trim() : '';
+      const rzpSignature = typeof body.razorpay_signature === 'string' ? body.razorpay_signature.trim() : '';
+
+      const isDemo = restaurantId === 'demo_sandbox' && body.isDemoMode === true;
+      const { keyId, keySecret } = getRazorpayCreds();
+      if (!isDemo && (!keyId || !keySecret)) {
+        res.status(503).json({ error: 'Razorpay credentials not configured.' });
+        return;
+      }
+
+      const quote = verifyPickupQuote<{
+        orderId: string;
+        restaurantId: string;
+        orderNumber: string;
+        customerName: string;
+        customerPhone: string;
+        pickupSlotLabel: string;
+        pickupReadyAtIso: string;
+        items: Array<{
+          menuItemId: string;
+          name: string;
+          unitPrice: number;
+          quantity: number;
+          lineTotal: number;
+          addedBy: string;
+          notes: string;
+        }>;
+        subtotal: number;
+        discountAmount: number;
+        tax: number;
+        total: number;
+        amountPaise: number;
+        estimatedPrepMinutes: number;
+        specialInstructions: string;
+        exp: number;
+      }>(quoteToken, isDemo ? '' : keySecret);
+
+      if (!quote || quote.restaurantId !== restaurantId || Date.now() > quote.exp) {
+        res.status(403).json({ error: 'Pickup quote expired or tampered. Please review your cart again.' });
+        return;
+      }
+
+      if (!isDemo) {
+        if (
+          !VALID_ID_RE.test(rzpOrderId) ||
+          !VALID_ID_RE.test(rzpPaymentId) ||
+          !/^[a-f0-9]{64}$/i.test(rzpSignature)
+        ) {
+          res.status(400).json({ error: 'Invalid payment confirmation payload.' });
+          return;
+        }
+
+        const expectedSig = crypto
+          .createHmac('sha256', keySecret)
+          .update(`${rzpOrderId}|${rzpPaymentId}`)
+          .digest('hex');
+
+        if (!timingSafeHexEqual(expectedSig, rzpSignature.toLowerCase())) {
+          res.status(403).json({ error: 'Payment signature verification failed.' });
+          return;
+        }
+
+        const basicAuth = Buffer.from(`${keyId}:${keySecret}`).toString('base64');
+        const [orderRes, paymentRes] = await Promise.all([
+          fetch(`https://api.razorpay.com/v1/orders/${encodeURIComponent(rzpOrderId)}`, {
+            headers: { Authorization: `Basic ${basicAuth}` },
+          }),
+          fetch(`https://api.razorpay.com/v1/payments/${encodeURIComponent(rzpPaymentId)}`, {
+            headers: { Authorization: `Basic ${basicAuth}` },
+          }),
+        ]);
+
+        if (!orderRes.ok || !paymentRes.ok) {
+          res.status(502).json({ error: 'Unable to verify payment status with Razorpay.' });
+          return;
+        }
+
+        const rzpOrder = (await orderRes.json()) as {
+          amount?: number;
+          notes?: Record<string, string>;
+        };
+        const rzpPayment = (await paymentRes.json()) as {
+          order_id?: string;
+          amount?: number;
+          currency?: string;
+          status?: string;
+        };
+
+        if (
+          rzpOrder.notes?.restaurantId !== restaurantId ||
+          rzpOrder.notes?.orderType !== 'pickup' ||
+          rzpOrder.amount !== quote.amountPaise ||
+          rzpPayment.order_id !== rzpOrderId ||
+          rzpPayment.currency !== 'INR' ||
+          rzpPayment.amount !== quote.amountPaise ||
+          (rzpPayment.status !== 'captured' && rzpPayment.status !== 'authorized')
+        ) {
+          res.status(403).json({ error: 'Razorpay payment did not match this pickup order.' });
+          return;
+        }
+      }
+
+      const priceDigest = crypto
+        .createHmac('sha256', signingSecret)
+        .update(`${restaurantId}:pickup:${quote.orderId}:${quote.total}:${rzpPaymentId}`)
+        .digest('hex');
+
+      const validatedOrder = {
+        orderId: quote.orderId,
+        restaurantId: quote.restaurantId,
+        orderNumber: quote.orderNumber,
+        orderType: 'pickup' as const,
+        tableId: 'pickup',
+        tableNumber: 'Pickup',
+        tableToken: 'pickup_prepaid',
+        customerName: quote.customerName,
+        customerPhone: quote.customerPhone,
+        pickupSlotLabel: quote.pickupSlotLabel,
+        pickupReadyAtIso: quote.pickupReadyAtIso,
+        items: quote.items,
+        subtotal: quote.subtotal,
+        discountAmount: quote.discountAmount,
+        tax: quote.tax,
+        total: quote.total,
+        estimatedPrepMinutes: quote.estimatedPrepMinutes,
+        specialInstructions: quote.specialInstructions,
+        status: 'new' as const,
+        paymentStatus: 'paid_verified' as const,
+        paymentMethod: 'razorpay_online' as const,
+        razorpayOrderId: rzpOrderId,
+        razorpayPaymentId: rzpPaymentId,
+        priceDigest,
+      };
+
+      let createdDirectly = false;
+      if (!isDemo) {
+        const cfg = loadFirebaseConfig();
+        if (cfg) {
+          const adminWrite = await adminCreatePickupOrderInFirestore({
+            cfg,
+            order: validatedOrder,
+          });
+          createdDirectly = adminWrite.createdDirectly;
+        }
+      }
+
+      res.json({
+        verified: true,
+        createdDirectly,
+        validatedOrder,
+      });
+    } catch {
+      res.status(500).json({ error: 'Unable to verify pickup payment right now.' });
+    }
+  });
+
   app.post('/api/contact', (req, res) => {
     const clientIp = req.ip || 'unknown';
     const contactGate = checkRateLimit(`contact:${clientIp}`, 10, 60_000);
@@ -1055,6 +1715,134 @@ export function createApiApp(): Express {
     }
   });
 
+  app.get('/api/location/reverse', async (req, res) => {
+    try {
+      const lat = Number(req.query.lat);
+      const lng = Number(req.query.lng);
+      if (
+        !Number.isFinite(lat) ||
+        !Number.isFinite(lng) ||
+        lat < -90 ||
+        lat > 90 ||
+        lng < -180 ||
+        lng > 180
+      ) {
+        res.status(400).json({ ok: false, error: 'Invalid coordinates' });
+        return;
+      }
+
+      const clientIp = req.ip || 'unknown';
+      const gate = checkRateLimit(`geo:${clientIp}`, 30, 60_000);
+      if (!gate.allowed) {
+        res.status(429).json({ ok: false, error: 'Too many location requests' });
+        return;
+      }
+
+      const nomRes = await fetch(
+        `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${encodeURIComponent(
+          lat.toFixed(5)
+        )}&lon=${encodeURIComponent(lng.toFixed(5))}`,
+        {
+          headers: {
+            'User-Agent': 'OrdzoApp/1.0 (+https://ordzo.in)',
+            Accept: 'application/json',
+          },
+        }
+      );
+
+      if (!nomRes.ok) {
+        res.json({ ok: false });
+        return;
+      }
+
+      const data = (await nomRes.json()) as {
+        address?: {
+          city?: string;
+          town?: string;
+          village?: string;
+          municipality?: string;
+          state_district?: string;
+          suburb?: string;
+          neighbourhood?: string;
+          state?: string;
+        };
+      };
+      const addr = data.address || {};
+      const city = stripControlChars(
+        addr.city || addr.town || addr.village || addr.municipality || addr.state_district || '',
+        80
+      );
+      const locality = stripControlChars(addr.suburb || addr.neighbourhood || '', 80);
+
+      res.json({ ok: true, city, locality });
+    } catch {
+      res.json({ ok: false });
+    }
+  });
+
+  app.get('/api/location/approx', async (req, res) => {
+    try {
+      const headerCity = stripControlChars(
+        decodeURIComponent(String(req.get('x-vercel-ip-city') || '')),
+        80
+      );
+      const headerLat = Number(req.get('x-vercel-ip-latitude'));
+      const headerLng = Number(req.get('x-vercel-ip-longitude'));
+
+      if (headerCity && Number.isFinite(headerLat) && Number.isFinite(headerLng)) {
+        res.json({ ok: true, city: headerCity, lat: headerLat, lng: headerLng });
+        return;
+      }
+
+      const rawFwd = String(req.get('x-forwarded-for') || req.ip || '')
+        .split(',')[0]
+        .trim();
+      const ipv4Match = /^(\d{1,3}\.){3}\d{1,3}$/.test(rawFwd);
+      const isPrivateIp =
+        !ipv4Match ||
+        rawFwd.startsWith('127.') ||
+        rawFwd.startsWith('10.') ||
+        rawFwd.startsWith('192.168.') ||
+        rawFwd.startsWith('169.254.') ||
+        /^172\.(1[6-9]|2\d|3[0-1])\./.test(rawFwd);
+
+      if (isPrivateIp) {
+        res.json({ ok: false });
+        return;
+      }
+
+      const ipRes = await fetch(`https://ipwho.is/${encodeURIComponent(rawFwd)}`);
+      if (!ipRes.ok) {
+        res.json({ ok: false });
+        return;
+      }
+      const geo = (await ipRes.json()) as {
+        success?: boolean;
+        city?: string;
+        latitude?: number;
+        longitude?: number;
+      };
+      if (
+        geo.success &&
+        typeof geo.latitude === 'number' &&
+        typeof geo.longitude === 'number' &&
+        Number.isFinite(geo.latitude) &&
+        Number.isFinite(geo.longitude)
+      ) {
+        res.json({
+          ok: true,
+          city: stripControlChars(geo.city || '', 80),
+          lat: geo.latitude,
+          lng: geo.longitude,
+        });
+        return;
+      }
+      res.json({ ok: false });
+    } catch {
+      res.json({ ok: false });
+    }
+  });
+
   app.get('/robots.txt', (req, res) => {
     const baseUrl = resolveSafeBaseUrl(req);
     res.type('text/plain').send(
@@ -1075,13 +1863,7 @@ export function createApiApp(): Express {
 
   app.get('/sitemap.xml', async (req, res) => {
     const baseUrl = resolveSafeBaseUrl(req);
-    const staticSlugs = [
-      'kaveri-spice-courtyard',
-      'saffron-tandoor-grill',
-      'dakshin-filter-house',
-      'bombay-chaat-junction',
-    ];
-    const dynamicSlugs = new Set<string>(staticSlugs);
+    const dynamicSlugs = new Set<string>();
 
     const cfg = loadFirebaseConfig();
     if (cfg) {
@@ -1130,7 +1912,7 @@ export function createApiApp(): Express {
           }
         }
       } catch {
-        // Fallback cleanly to demo slugs
+        // Keep core URLs if Firestore unavailable
       }
     }
 
@@ -1154,6 +1936,31 @@ export function createApiApp(): Express {
 
     res.type('application/xml').send(xml);
   });
+
+  // Standalone per-restaurant & directory SSR SEO injection for production/Vercel
+  if (process.env.NODE_ENV === 'production' || process.env.VERCEL === '1') {
+    const serveSeoHtml = async (req: Request, res: express.Response, next: express.NextFunction) => {
+      const candidates = [
+        path.resolve(process.cwd(), 'dist', 'index.html'),
+        path.resolve(process.cwd(), 'index.html'),
+      ];
+      const htmlPath = candidates.find((p) => fs.existsSync(p));
+      if (!htmlPath) {
+        next();
+        return;
+      }
+      try {
+        const raw = fs.readFileSync(htmlPath, 'utf-8');
+        const injected = await injectSeoMetaIntoHtml(raw, req.path, resolveSafeBaseUrl(req));
+        res.status(200).set({ 'Content-Type': 'text/html' }).send(injected);
+      } catch {
+        next();
+      }
+    };
+
+    app.get('/restaurant/:slug', serveSeoHtml);
+    app.get('/explore', serveSeoHtml);
+  }
 
   return app;
 }

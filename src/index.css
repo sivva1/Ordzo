@@ -6,12 +6,18 @@
     --font-display: 'Bricolage Grotesque', system-ui, -apple-system, sans-serif;
     --font-sans: 'Manrope', system-ui, -apple-system, sans-serif;
     --font-mono: 'IBM Plex Mono', ui-monospace, SFMono-Regular, monospace;
+    --ordzo-canvas: #FAF8F5;
+    --ordzo-surface-soft: #F4F1EA;
+    --ordzo-border: #E7E2D8;
+    --ordzo-ink: #1C1917;
   }
 
   html,
   body {
     max-width: 100%;
     overflow-x: clip;
+    background-color: var(--ordzo-canvas);
+    color: var(--ordzo-ink);
   }
 
   html {

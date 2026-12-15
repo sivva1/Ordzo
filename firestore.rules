@@ -180,13 +180,23 @@ service cloud.firestore {
 
     function isValidOrder(data, restaurantId) {
       return data.keys().hasAll(['restaurantId', 'orderNumber', 'tableId', 'tableNumber', 'tableToken', 'customerName', 'items', 'subtotal', 'tax', 'total', 'specialInstructions', 'status', 'priceDigest', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['restaurantId', 'orderNumber', 'tableId', 'tableNumber', 'tableToken', 'customerName', 'items', 'subtotal', 'discountAmount', 'tax', 'total', 'estimatedPrepMinutes', 'specialInstructions', 'status', 'paymentStatus', 'paymentMethod', 'priceDigest', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'restaurantId', 'orderNumber', 'orderType', 'tableId', 'tableNumber', 'tableToken',
+          'customerName', 'customerPhone', 'pickupSlotLabel', 'pickupReadyAtIso',
+          'items', 'subtotal', 'discountAmount', 'tax', 'total', 'estimatedPrepMinutes',
+          'specialInstructions', 'status', 'paymentStatus', 'paymentMethod',
+          'razorpayOrderId', 'razorpayPaymentId', 'priceDigest', 'createdAt', 'updatedAt'
+        ]) &&
         data.restaurantId == restaurantId &&
         data.orderNumber is string && data.orderNumber.size() >= 2 && data.orderNumber.size() <= 24 &&
+        (!('orderType' in data) || data.orderType in ['dine_in', 'pickup']) &&
         isValidId(data.tableId) &&
         data.tableNumber is string && data.tableNumber.size() >= 1 && data.tableNumber.size() <= 20 &&
         data.tableToken is string && data.tableToken.size() >= 8 && data.tableToken.size() <= 64 &&
         data.customerName is string && data.customerName.size() >= 1 && data.customerName.size() <= 60 &&
+        (!('customerPhone' in data) || (data.customerPhone is string && data.customerPhone.size() <= 20)) &&
+        (!('pickupSlotLabel' in data) || (data.pickupSlotLabel is string && data.pickupSlotLabel.size() <= 40)) &&
+        (!('pickupReadyAtIso' in data) || (data.pickupReadyAtIso is string && data.pickupReadyAtIso.size() <= 40)) &&
         data.items is list && data.items.size() >= 1 && data.items.size() <= 50 && data.items[0] is map &&
         data.subtotal is number && data.subtotal >= 0 &&
         (!('discountAmount' in data) || (data.discountAmount is number && data.discountAmount >= 0)) &&
@@ -196,7 +206,9 @@ service cloud.firestore {
         data.specialInstructions is string && data.specialInstructions.size() <= 300 &&
         data.status in ['new', 'accepted', 'preparing', 'ready', 'served', 'rejected'] &&
         (!('paymentStatus' in data) || data.paymentStatus in ['unpaid', 'counter_requested', 'paid_verified']) &&
-        (!('paymentMethod' in data) || data.paymentMethod in ['pay_at_counter', 'upi_counter']) &&
+        (!('paymentMethod' in data) || data.paymentMethod in ['pay_at_counter', 'upi_counter', 'razorpay_online']) &&
+        (!('razorpayOrderId' in data) || (data.razorpayOrderId is string && data.razorpayOrderId.size() <= 64)) &&
+        (!('razorpayPaymentId' in data) || (data.razorpayPaymentId is string && data.razorpayPaymentId.size() <= 64)) &&
         data.priceDigest is string && data.priceDigest.size() >= 16 && data.priceDigest.size() <= 128 &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
@@ -489,7 +501,7 @@ service cloud.firestore {
               )
             )
           ));
-        allow delete: if false;
+        allow delete: if isValidId(docId) && isAdmin();
       }
 
       // Public Menu Categories
@@ -624,9 +636,25 @@ service cloud.firestore {
         allow create: if isValidId(orderId) &&
           isValidOrder(incoming(), restaurantId) &&
           incoming().status == 'new' &&
-          (!('paymentStatus' in incoming()) || incoming().paymentStatus in ['unpaid', 'counter_requested']) &&
           isRestaurantActive(restaurantId) &&
-          hasValidTableToken(restaurantId, incoming().tableId, incoming().tableToken) &&
+          (
+            (
+              (!('orderType' in incoming()) || incoming().orderType == 'dine_in') &&
+              (!('paymentStatus' in incoming()) || incoming().paymentStatus in ['unpaid', 'counter_requested']) &&
+              hasValidTableToken(restaurantId, incoming().tableId, incoming().tableToken)
+            ) ||
+            (
+              incoming().orderType == 'pickup' &&
+              incoming().tableId == 'pickup' &&
+              incoming().tableToken == 'pickup_prepaid' &&
+              incoming().paymentStatus == 'paid_verified' &&
+              incoming().paymentMethod == 'razorpay_online' &&
+              'razorpayPaymentId' in incoming() && incoming().razorpayPaymentId.size() >= 6 &&
+              'razorpayOrderId' in incoming() && incoming().razorpayOrderId.size() >= 6 &&
+              'customerPhone' in incoming() && incoming().customerPhone.size() >= 7 &&
+              'pickupSlotLabel' in incoming() && incoming().pickupSlotLabel.size() >= 3
+            )
+          ) &&
           incoming().createdAt == request.time &&
           incoming().updatedAt == request.time;
         allow update: if isValidId(orderId) &&
@@ -652,6 +680,7 @@ service cloud.firestore {
               incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])) ||
             (isRestaurantOwner(restaurantId) &&
               existing().status != 'rejected' &&
+              existing().paymentStatus != 'paid_verified' &&
               incoming().diff(existing()).affectedKeys().hasOnly(['paymentStatus', 'paymentMethod', 'updatedAt'])) ||
             (hasValidTableToken(restaurantId, existing().tableId, existing().tableToken) &&
               existing().status != 'rejected' &&
